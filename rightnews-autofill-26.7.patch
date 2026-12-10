@@ -1,0 +1,566 @@
+diff --git a/WordPress/build.gradle b/WordPress/build.gradle
+index 175a865..c7bad3e 100644
+--- a/WordPress/build.gradle
++++ b/WordPress/build.gradle
+@@ -100,6 +100,18 @@ android {
+ 
+     def versionProperties = loadPropertiesFromFile(file("${rootDir}/version.properties"))
+ 
++    // RightNews: only build the 64-bit arm64 APK, so the file stays small.
++    // A universal APK would bundle native libs for all 4 ABIs (arm64-v8a,
++    // armeabi-v7a, x86, x86_64). This APK runs on 64-bit ARM phones only.
++    splits {
++        abi {
++            enable true
++            reset()
++            include 'arm64-v8a'
++            universalApk false
++        }
++    }
++
+     defaultConfig {
+         applicationId "org.wordpress.android"
+         archivesBaseName = "$applicationId"
+@@ -258,8 +270,18 @@ android {
+ 
+         debug {
+             applicationIdSuffix ".prealpha"
+-            minifyEnabled false
+-            pseudoLocalesEnabled true
++            // RightNews: shrink the debug APK like the release build does.
++            // Stock debug builds ship unshrunk DEX, unused resources and
++            // unstripped native libs, which is why the installed app was
++            // ~341 MB vs ~178 MB for the official release build. Same
++            // ProGuard config as release, so the same keep-rules apply.
++            minifyEnabled true
++            shrinkResources true
++            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard.cfg'
++            pseudoLocalesEnabled false
++            ndk {
++                debugSymbolLevel 'NONE'
++            }
+         }
+     }
+ 
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt
+new file mode 100644
+index 0000000..6b768c7
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt
+@@ -0,0 +1,57 @@
++package org.wordpress.android.ui.posts
++
++import org.wordpress.android.fluxc.model.PostModel
++import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.util.AppLog
++import javax.inject.Inject
++
++/**
++ * Applies a hidden meta block from the article content to the post fields.
++ * Called from StorePostViewModel whenever the editor content is saved, so
++ * the pre-publish sheet already shows the filled slug, tags and categories.
++ * The meta block itself is removed from the content before it is stored.
++ */
++class ApplyPostMetaUseCase @Inject constructor(
++    private val postMetaParser: PostMetaParser,
++    private val getCategoriesUseCase: GetCategoriesUseCase
++) {
++    fun apply(postModel: PostModel, site: SiteModel?): List<String> {
++        val parsed = postMetaParser.parse(postModel.content)
++        val meta = parsed.meta
++        if (meta.slug == null && meta.tags.isEmpty() && meta.categories.isEmpty()) {
++            return parsed.warnings
++        }
++        meta.slug?.let { postModel.setSlug(it) }
++        if (meta.tags.isNotEmpty()) {
++            postModel.setTagNameList(meta.tags)
++        }
++        val warnings = parsed.warnings.toMutableList()
++        if (meta.categories.isNotEmpty() && site != null) {
++            val siteCategories = getCategoriesUseCase.getCategoriesForSite(site)
++            val ids = mutableListOf<Long>()
++            for (name in meta.categories) {
++                val match = siteCategories.firstOrNull {
++                    it.name.trim().equals(name.trim(), ignoreCase = true) ||
++                        // TermModel.slug is @Nullable — a null slug must not match.
++                        it.slug?.trim().equals(
++                            name.trim().lowercase().replace(" ", "-"),
++                            ignoreCase = true
++                        ) == true
++                }
++                if (match != null) {
++                    ids.add(match.remoteTermId)
++                } else {
++                    warnings.add("Category not found: $name")
++                }
++            }
++            if (ids.isNotEmpty()) {
++                postModel.setCategoryIdList(ids)
++            }
++        }
++        if (parsed.cleanedContent != postModel.content) {
++            postModel.setContent(parsed.cleanedContent)
++        }
++        warnings.forEach { AppLog.w(AppLog.T.POSTS, "ApplyPostMetaUseCase: $it") }
++        return warnings
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt
+new file mode 100644
+index 0000000..4c6b5b8
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt
+@@ -0,0 +1,187 @@
++package org.wordpress.android.ui.posts
++
++/**
++ * Right News auto-meta for Jetpack 26.7 (wordpress-mobile/WordPress-Android).
++ * Supports BOTH formats, either at the start of the article:
++ * 1) HTML comment (invisible to readers even if not stripped):
++ *    <!-- meta
++ *    slug: delhi-vehicle-scrapping-policy-incentive
++ *    tags: Delhi, Vehicle Scrapping, Pollution
++ *    categories: Delhi, National
++ *    -->
++ * 2) Markdown front-matter (paste in Code/HTML view, or as first lines):
++ *    ---
++ *    slug: delhi-vehicle-scrapping-policy-incentive
++ *    tags: Delhi, Vehicle Scrapping, Pollution
++ *    categories: Delhi, National
++ *    ---
++ * 3) Markdown comment (single line, invisible in rendered Markdown):
++ *    [//]: # (meta slug: delhi-test tags: Delhi, Test categories: Delhi)
++ * Also handles the Gutenberg paragraph form of front-matter, where the
++ * lines above arrive as <p>---</p><p>slug: ...</p> blocks.
++ * The parser returns the cleaned content with the meta block removed,
++ * so the reader never sees it and it never reaches the server.
++ * Tags are always English, categories must match an existing site
++ * category name exactly (Himachal, Uttar Pradesh, World).
++ */
++data class PostMeta(
++    val slug: String? = null,
++    val tags: List<String> = emptyList(),
++    val categories: List<String> = emptyList()
++)
++
++data class ParsedPostMeta(val meta: PostMeta, val cleanedContent: String, val warnings: List<String> = emptyList())
++
++class PostMetaParser @javax.inject.Inject constructor() {
++    private val htmlComment = Regex(
++        "<!--\\s*meta\\s*(.*?)-->",
++        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
++    )
++    private val rawFrontmatter = Regex(
++        "\\A\\s*---\\s*\\n(.*?)\\n---\\s*\\n?",
++        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.MULTILINE)
++    )
++    // NOT anchored to the start: pasting the whole article in one go puts
++    // the meta block at the end, and Gutenberg keeps "---" lines as plain
++    // paragraphs. The inner group still requires a slug/tags/categories
++    // line, so an ordinary "---" divider in the body cannot match.
++    private val gutenbergFrontmatter = Regex(
++        "(?:<p>\\s*---\\s*</p>\\s*)" +
++            "((?:<p>\\s*(?:slug|tags?|categor(?:y|ies))\\s*:.*?</p>\\s*)+)" +
++            "(?:<p>\\s*---\\s*</p>\\s*)?",
++        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
++    )
++    private val markdownComment = Regex(
++        "\\[//\\]:\\s*#\\s*\\(\\s*meta\\s*(.*?)\\)",
++        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
++    )
++    // Gutenberg escapes "<!--" to "&lt;!--" when the comment is pasted into
++    // a paragraph block, so the raw "<!--" form never reaches the parser.
++    // Lines may be <br>-separated in one paragraph or split across <p> blocks.
++    private val escapedHtmlComment = Regex(
++        "&lt;!--\\s*meta\\s*(.*?)--&gt;",
++        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
++    )
++    // RECOMMENDED one-shot paste form: plain text, no HTML, no Markdown.
++    // Gutenberg's paste handler strips HTML comments when the paste
++    // contains HTML, and eats "[//]: # (...)" as a Markdown link
++    // definition, so both of those forms vanish on a one-shot paste.
++    // A plain "META" block survives as paragraph text.
++    // Readable multi-line form (one field per line, so slug/tags/
++    // categories are easy to tell apart), in one paragraph with <br>,
++    // across <p> blocks, or as raw lines. The single-line form
++    // ("META slug: ... tags: ... categories: ...") works too.
++    // The field part requires a slug/tags/categories line, so ordinary
++    // article text can never match.
++    private val plainMetaBlock = Regex(
++        "META\\s*" +
++            "(?:(?:</p>\\s*<p>|<br\\s*/?>|\\r?\\n)\\s*)?" +
++            "(" +
++            "(?:slug|tags?|categor(?:y|ies))\\s*:[^<\\n]*" +
++            "(?:" +
++            "\\s*(?:</p>\\s*<p>|<br\\s*/?>|\\r?\\n)\\s*" +
++            "(?:slug|tags?|categor(?:y|ies))\\s*:[^<\\n]*" +
++            ")*" +
++            ")",
++        setOf(RegexOption.IGNORE_CASE)
++    )
++    // Single-line form: "slug: x tags: a, b categories: c" on one line.
++    private val singleLineFields = Regex(
++        "(slug|tags?|categor(?:y|ies))\\s*:\\s*(.+?)(?=\\s+(?:slug|tags?|categor(?:y|ies))\\s*:|$)",
++        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
++    )
++
++    fun parse(content: String): ParsedPostMeta {
++        htmlComment.find(content)?.let { match ->
++            return buildFromRaw(match.groupValues[1], content.replace(htmlComment, "").trim())
++        }
++        markdownComment.find(content)?.let { match ->
++            return buildFromRaw(match.groupValues[1], content.replace(markdownComment, "").trim())
++        }
++        escapedHtmlComment.find(content)?.let { match ->
++            // Strip <br> / </p><p> separators, otherwise fields join together.
++            val rawText = match.groupValues[1]
++                .replace(Regex("<[^>]+>"), "\n")
++                .replace("&amp;", "&")
++            return buildFromRaw(rawText, content.replace(escapedHtmlComment, "").trim())
++        }
++        plainMetaBlock.find(content)?.let { match ->
++            // Strip <br> / </p><p> separators, otherwise fields join together.
++            val rawText = match.groupValues[1]
++                .replace(Regex("<[^>]+>"), "\n")
++                .replace("&amp;", "&")
++            return buildFromRaw(rawText, content.replace(plainMetaBlock, "").trim())
++        }
++        rawFrontmatter.find(content)?.let { match ->
++            return buildFromRaw(match.groupValues[1], content.replace(rawFrontmatter, "").trim())
++        }
++        gutenbergFrontmatter.find(content)?.let { match ->
++            // Replace each tag with a newline, otherwise "</p><p>" joins two
++            // fields into one line ("delhi-testtags: ...") and parsing breaks.
++            val rawText = match.groupValues[1]
++                .replace(Regex("<[^>]+>"), "\n")
++                .replace("&amp;", "&")
++            return buildFromRaw(rawText, content.replace(gutenbergFrontmatter, "").trim())
++        }
++        return ParsedPostMeta(PostMeta(), content)
++    }
++
++    private fun buildFromRaw(raw: String, cleaned: String): ParsedPostMeta {
++        // Removing the meta block can leave an empty "<p></p>" behind (the
++        // paragraph that held it). Drop empty paragraphs so the saved post
++        // has no blank "Start writing..." block left at the end or start.
++        val cleanedContent = cleaned
++            .replace(Regex("<p>(?:\\s|<br\\s*/?>|&nbsp;)*</p>"), "")
++            .trim()
++        var slug: String? = null
++        val tags = mutableListOf<String>()
++        val categories = mutableListOf<String>()
++        val warnings = mutableListOf<String>()
++        // Single-line form (Markdown comment / one-line HTML comment):
++        // split "slug: x tags: a, b categories: c" by field name, not by line.
++        if (raw.trim().lines().size == 1 && singleLineFields.findAll(raw).count() > 1) {
++            for (field in singleLineFields.findAll(raw)) {
++                val key = field.groupValues[1].lowercase()
++                val value = field.groupValues[2].trim()
++                when (key) {
++                    "slug" -> if (value.isNotEmpty()) {
++                        slug = value.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-')
++                    }
++                    "tags", "tag" -> tags += splitList(value)
++                    "categories", "category" -> categories += splitList(value)
++                }
++            }
++            return ParsedPostMeta(PostMeta(slug, tags, categories), cleanedContent, warnings)
++        }
++        var currentKey: String? = null
++        for (line in raw.lines()) {
++            val trimmed = line.trim()
++            if (trimmed.isEmpty()) continue
++            if (trimmed.startsWith("- ")) {
++                val item = trimmed.removePrefix("- ").trim()
++                when (currentKey) {
++                    "tags" -> tags.add(item)
++                    "categories" -> categories.add(item)
++                }
++                continue
++            }
++            val parts = trimmed.split(":", limit = 2)
++            if (parts.size != 2) continue
++            val key = parts[0].trim().lowercase()
++            val value = parts[1].trim().trimStart('[').trimEnd(']')
++            currentKey = key
++            when (key) {
++                "slug" -> if (value.isNotEmpty()) {
++                    slug = value.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-')
++                }
++                "tags", "tag" -> tags += splitList(value)
++                "categories", "category" -> categories += splitList(value)
++                else -> warnings.add("Unknown meta key: $key")
++            }
++        }
++        return ParsedPostMeta(PostMeta(slug, tags, categories), cleanedContent, warnings)
++    }
++
++    private fun splitList(value: String): List<String> =
++        value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
+index c4fc6e4..0a63947 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
+@@ -22,6 +22,7 @@ import org.wordpress.android.fluxc.store.PostStore.OnPostUploaded
+ import org.wordpress.android.fluxc.store.PostStore.RemotePostPayload
+ import org.wordpress.android.fluxc.store.SiteStore
+ import org.wordpress.android.modules.UI_THREAD
++import org.wordpress.android.ui.posts.ApplyPostMetaUseCase
+ import org.wordpress.android.ui.posts.EditPostRepository
+ import org.wordpress.android.ui.posts.EditPostRepository.UpdatePostResult
+ import org.wordpress.android.ui.posts.IPostFreshnessChecker
+@@ -53,7 +54,8 @@ class StorePostViewModel
+     private val networkUtils: NetworkUtilsWrapper,
+     private val dispatcher: Dispatcher,
+     private val postFreshnessChecker: IPostFreshnessChecker,
+-    private val postConflictResolutionFeatureConfig: PostConflictResolutionFeatureConfig
++    private val postConflictResolutionFeatureConfig: PostConflictResolutionFeatureConfig,
++    private val applyPostMetaUseCase: ApplyPostMetaUseCase
+ ) : ScopedViewModel(uiCoroutineDispatcher), DialogVisibilityProvider {
+     private var debounceCounter = 0
+     private var saveJob: Job? = null
+@@ -187,7 +189,10 @@ class StorePostViewModel
+         if (contentChanged) {
+             editedPost.setContent(content)
+         }
+-        return titleChanged || contentChanged
++        val site = siteStore.getSiteByLocalId(editedPost.localSiteId)
++        val metaWarnings = applyPostMetaUseCase.apply(editedPost, site)
++        val metaChanged = metaWarnings.isNotEmpty() || editedPost.content != content
++        return titleChanged || contentChanged || metaChanged
+     }
+ 
+     fun showSavingProgressDialog() {
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt
+new file mode 100644
+index 0000000..a85c7c1
+--- /dev/null
++++ b/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt
+@@ -0,0 +1,168 @@
++package org.wordpress.android.ui.posts
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Before
++import org.junit.Test
++
++class PostMetaParserTest {
++    private lateinit var parser: PostMetaParser
++
++    @Before
++    fun setUp() {
++        parser = PostMetaParser()
++    }
++
++    @Test
++    fun `html comment meta is parsed and removed`() {
++        val content = "<!-- meta\nslug: delhi-test\ntags: Delhi, Test\n" +
++            "categories: Delhi, National\n-->\n<p><b>Delhi News:</b> khabar</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi", "National"), result.meta.categories)
++        assertEquals("<p><b>Delhi News:</b> khabar</p>", result.cleanedContent)
++        assertTrue(!result.cleanedContent.contains("meta"))
++    }
++
++    @Test
++    fun `markdown frontmatter is parsed and removed`() {
++        val content = "---\nslug: delhi-test\ntags: Delhi, Test\ncategories: Delhi\n---\n<p>khabar</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `markdown list style tags are parsed`() {
++        val content = "---\nslug: delhi-test\ntags:\n  - Delhi\n  - Test\ncategories: Delhi\n---\n<p>khabar</p>"
++        val result = parser.parse(content)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++    }
++
++    @Test
++    fun `gutenberg paragraph frontmatter is parsed and removed`() {
++        val content = "<p>---</p><p>slug: delhi-test</p><p>tags: Delhi, Test</p>" +
++            "<p>categories: Delhi</p><p>---</p><p>khabar</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `markdown comment meta is parsed and removed`() {
++        val content = "Body text\n[//]: # (meta slug: md-test " +
++            "tags: Delhi, Test categories: Delhi)\nMore body."
++        val result = parser.parse(content)
++        assertEquals("md-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertTrue(!result.cleanedContent.contains("meta"))
++    }
++
++    @Test
++    fun `escaped html comment in one paragraph is parsed and removed`() {
++        // Gutenberg escapes "<!--" to "&lt;!--" when pasted into a paragraph.
++        val content = "<p>&lt;!-- meta<br>slug: delhi-test<br>" +
++            "tags: Delhi, Test<br>categories: Delhi<br>--&gt;</p><p>khabar</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `escaped html comment split across paragraphs is parsed and removed`() {
++        val content = "<p>&lt;!-- meta</p><p>slug: delhi-test</p>" +
++            "<p>tags: Delhi, Test</p><p>categories: Delhi</p><p>--&gt;</p><p>khabar</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `gutenberg paragraph frontmatter at the end is parsed and removed`() {
++        val content = "<p>khabar</p><p>---</p><p>slug: delhi-test</p>" +
++            "<p>tags: Delhi, Test</p><p>categories: Delhi</p><p>---</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `markdown comment at the end is parsed and removed`() {
++        // Single-line form: survives a one-shot Gutenberg paste as plain
++        // text, unlike an HTML comment which the paste handler strips.
++        val content = "<p>khabar</p><p>[//]: # (meta slug: md-test " +
++            "tags: Delhi, Test categories: Delhi)</p>"
++        val result = parser.parse(content)
++        assertEquals("md-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertTrue(!result.cleanedContent.contains("meta"))
++    }
++
++    @Test
++    fun `plain meta line at the end is parsed and removed`() {
++        // Recommended one-shot paste form: plain text survives Gutenberg
++        // paste, unlike an HTML comment or a Markdown link definition.
++        val content = "<p>khabar</p><p>META slug: delhi-test " +
++            "tags: Delhi, Test categories: Delhi</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertTrue(!result.cleanedContent.contains("META"))
++    }
++
++    @Test
++    fun `plain meta line does not swallow following content`() {
++        val content = "<p>META slug: delhi-test tags: Delhi, Test " +
++            "categories: Delhi</p><p>khabar</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `readable multi-line meta block across paragraphs is parsed`() {
++        // One field per line, so slug/tags/categories are easy to tell apart.
++        val content = "<p>khabar</p><p>META</p><p>slug: delhi-test</p>" +
++            "<p>tags: Delhi, Test</p><p>categories: Delhi</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        // No empty paragraph left behind where the block was removed.
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `readable multi-line meta block with br separators is parsed`() {
++        val content = "<p>khabar</p><p>META<br>slug: delhi-test<br>" +
++            "tags: Delhi, Test<br>categories: Delhi</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++        assertEquals(listOf("Delhi"), result.meta.categories)
++        assertEquals("<p>khabar</p>", result.cleanedContent)
++    }
++
++    @Test
++    fun `content without meta is unchanged`() {
++        val content = "<p>khabar</p>"
++        val result = parser.parse(content)
++        assertNull(result.meta.slug)
++        assertTrue(result.meta.tags.isEmpty())
++        assertEquals(content, result.cleanedContent)
++    }
++}
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
+index 391f9c0..731e06a 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
+@@ -21,6 +21,7 @@ import org.wordpress.android.fluxc.model.PostImmutableModel
+ import org.wordpress.android.fluxc.model.PostModel
+ import org.wordpress.android.fluxc.model.SiteModel
+ import org.wordpress.android.fluxc.store.SiteStore
++import org.wordpress.android.ui.posts.ApplyPostMetaUseCase
+ import org.wordpress.android.ui.posts.EditPostRepository
+ import org.wordpress.android.ui.posts.EditPostRepository.UpdatePostResult
+ import org.wordpress.android.ui.posts.IPostFreshnessChecker
+@@ -67,6 +68,9 @@ class StorePostViewModelTest : BaseUnitTest() {
+     @Mock
+     lateinit var mPostConflictResolutionFeatureConfig: PostConflictResolutionFeatureConfig
+ 
++    @Mock
++    lateinit var applyPostMetaUseCase: ApplyPostMetaUseCase
++
+     private lateinit var viewModel: StorePostViewModel
+     private val title = "title"
+     private val updatedTitle = "updatedTitle"
+@@ -89,8 +93,10 @@ class StorePostViewModelTest : BaseUnitTest() {
+             networkUtils,
+             dispatcher,
+             postFreshnessChecker,
+-            mPostConflictResolutionFeatureConfig
++            mPostConflictResolutionFeatureConfig,
++            applyPostMetaUseCase
+         )
++        whenever(applyPostMetaUseCase.apply(any(), any())).thenReturn(emptyList())
+         postModel.setId(postId)
+         postModel.setTitle(title)
+         postModel.setContent(content)
+@@ -147,6 +153,23 @@ class StorePostViewModelTest : BaseUnitTest() {
+         assertThat(postUpdated).isFalse()
+     }
+ 
++    @Test
++    fun `meta warnings mark post as updated`() {
++        whenever(postRepository.hasPost()).thenReturn(true)
++        whenever(applyPostMetaUseCase.apply(any(), any()))
++            .thenReturn(listOf("Category not found: Delhi"))
++        var postUpdated = false
++
++        viewModel.updatePostObjectWithUIAsync(
++            postRepository,
++            getUpdatedTitleAndContent = { PostFields(title, content) },
++            onCompleted = { _, _ ->
++                postUpdated = true
++            })
++
++        assertThat(postUpdated).isTrue()
++    }
++
+     @Test
+     fun `does not update post object when post is missing`() {
+         whenever(postRepository.hasPost()).thenReturn(false)
