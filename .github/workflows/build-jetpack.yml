@@ -1,0 +1,94 @@
+# Build Jetpack 26.7 APK (RightNews auto-fill) — GitHub Actions
+# Phone-only flow:
+#   1. Fork wordpress-mobile/WordPress-Android on github.com (public fork).
+#   2. Upload rightnews-autofill-26.7.patch to the fork ROOT (Add file > Upload files).
+#   3. Create/replace this file in the fork at .github/workflows/build-jetpack.yml
+#      (Add file > Create new file, filename me poora path likho, content paste karo).
+#   4. Actions tab kholo, workflows enable karo, phir "Build Jetpack APK"
+#      > Run workflow > Run workflow dabao.
+#   5. Run green hone par neeche Artifacts se jetpack-debug-apk.zip download karo.
+# Build time: pehli baar ~25-45 min. Public fork par Actions free hai.
+# NOTE: ye workflow tag 26.7 ka code build karta hai (classic Posts list,
+# version 26.7, versionCode 1488), trunk/28.x ka nahi.
+name: Build Jetpack APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply RightNews patch on tag 26.7
+        run: |
+          if [ ! -f rightnews-autofill-26.7.patch ]; then
+            echo "ERROR: rightnews-autofill-26.7.patch fork ke root me upload karo." && exit 1
+          fi
+          cp rightnews-autofill-26.7.patch /tmp/rightnews-autofill-26.7.patch
+          git checkout 26.7
+          cp /tmp/rightnews-autofill-26.7.patch .
+          git apply rightnews-autofill-26.7.patch
+          echo "Patch applied on 26.7."
+          test -f WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt || \
+            (echo "ERROR: patch nahi laga." && exit 1)
+          git status --short
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # 26.7 uses compileSdk/targetSdk 35 (Gradle 8.12.1, AGP 8.10.1,
+      # Kotlin 2.3.10), isliye API 35 ke packages install karte hain.
+      - name: Install SDK packages
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses || true
+          yes | sdkmanager "cmdline-tools;latest" || true
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest-2/bin/sdkmanager" ]; then
+            SDKMGR="$ANDROID_HOME/cmdline-tools/latest-2/bin/sdkmanager"
+          else
+            SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "Using sdkmanager: $SDKMGR"
+          yes | "$SDKMGR" --licenses || true
+          "$SDKMGR" "platforms;android-35.0" "build-tools;35.0.0" "platform-tools"
+
+      # WordPress.com login (OAuth) ke liye: fork ke Settings > Secrets and
+      # variables > Actions me WP_OAUTH_APP_ID aur WP_OAUTH_APP_SECRET naam
+      # ke secrets banao (developer.wordpress.com/apps se milte hain). Secrets
+      # na hon to ye step skip ho jata hai — site-address login phir bhi chalega.
+      - name: Set up WordPress.com OAuth (if secrets configured)
+        env:
+          WP_OAUTH_APP_ID: ${{ secrets.WP_OAUTH_APP_ID }}
+          WP_OAUTH_APP_SECRET: ${{ secrets.WP_OAUTH_APP_SECRET }}
+        run: |
+          if [ -n "$WP_OAUTH_APP_ID" ] && [ -n "$WP_OAUTH_APP_SECRET" ]; then
+            printf 'wp.oauth.app_id=%s\nwp.oauth.app_secret=%s\n' \
+              "$WP_OAUTH_APP_ID" "$WP_OAUTH_APP_SECRET" > secrets.properties
+            echo "secrets.properties created from GitHub Secrets."
+          else
+            echo "No OAuth secrets configured — WP.com login will not work."
+          fi
+
+      - name: Build Jetpack debug APK
+        run: ./gradlew :WordPress:assembleJetpackDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jetpack-debug-apk
+          path: WordPress/build/outputs/apk/jetpack/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
