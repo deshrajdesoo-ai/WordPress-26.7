@@ -1,5 +1,5 @@
 diff --git a/WordPress/build.gradle b/WordPress/build.gradle
-index 175a865..e98f6f0 100644
+index 175a865..c7bad3e 100644
 --- a/WordPress/build.gradle
 +++ b/WordPress/build.gradle
 @@ -100,6 +100,18 @@ android {
@@ -21,17 +21,7 @@ index 175a865..e98f6f0 100644
      defaultConfig {
          applicationId "org.wordpress.android"
          archivesBaseName = "$applicationId"
-@@ -111,6 +123,9 @@ android {
-         targetSdkVersion rootProject.targetSdkVersion
-         compileSdk rootProject.compileSdkVersion
- 
-+        // Right News: keep English only — all other languages' strings
-+        // are dropped from the APK, which makes it smaller.
-+
-         testInstrumentationRunner 'org.wordpress.android.WordPressTestRunner'
- 
-         buildConfigField "boolean", "OFFER_GUTENBERG", "true"
-@@ -258,8 +273,18 @@ android {
+@@ -258,8 +270,18 @@ android {
  
          debug {
              applicationIdSuffix ".prealpha"
@@ -1569,7 +1559,7 @@ index 0000000..6ccf9b5
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 new file mode 100644
-index 0000000..b180206
+index 0000000..2980d5a
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 @@ -0,0 +1,252 @@
@@ -1734,10 +1724,10 @@ index 0000000..b180206
 +        val words = mutableSetOf<String>()
 +        words += meaningfulWords(postModel.title ?: "")
 +        postModel.slug?.let { words += meaningfulWords(it) }
-+        postModel.getTagNameList()?.forEach { words += meaningfulWords(it) }
++        postModel.tagNameList.forEach { words += meaningfulWords(it) }
 +        if (site != null) {
-+            val categoryIds = postModel.getCategoryIdList()
-+            if (!categoryIds.isNullOrEmpty()) {
++            val categoryIds = postModel.categoryIdList
++            if (categoryIds.isNotEmpty()) {
 +                val siteCategories = getCategoriesUseCase.getCategoriesForSite(site)
 +                for (category in siteCategories) {
 +                    if (category.remoteTermId in categoryIds) {
@@ -1826,7 +1816,7 @@ index 0000000..b180206
 +    }
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
-index 89d9b5f..cc4f7d6 100644
+index 89d9b5f..62d19e0 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
 @@ -189,6 +189,7 @@ import org.wordpress.android.ui.posts.services.AztecVideoLoader
@@ -1837,7 +1827,16 @@ index 89d9b5f..cc4f7d6 100644
  import org.wordpress.android.ui.prefs.SiteSettingsInterface
  import org.wordpress.android.ui.prefs.SiteSettingsInterface.SiteSettingsListener
  import org.wordpress.android.ui.prefs.experimentalfeatures.ExperimentalFeatures
-@@ -1494,7 +1495,8 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
+@@ -353,6 +354,8 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
+ 
+     @Inject lateinit var featuredImageHelper: FeaturedImageHelper
+ 
++    @Inject lateinit var deshRajPrefs: DeshRajPrefs
++
+     @Inject lateinit var editorCameraHelper: EditorCameraHelper
+ 
+     @Inject lateinit var reactNativeRequestHandler: ReactNativeRequestHandler
+@@ -1494,7 +1497,8 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
                  isUsingWpComRestApi = siteModel.isUsingWpComRestApi,
                  secondaryActionVisible = secondaryAction.isVisible,
                  secondaryActionText = secondaryActionText,
