@@ -461,10 +461,10 @@ index 0000000..673a337
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsFragment.kt
 new file mode 100644
-index 0000000..2b709da
+index 0000000..3d715c4
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsFragment.kt
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,155 @@
 +package org.wordpress.android.ui.mysite.authorposts
 +
 +import android.os.Bundle
@@ -538,6 +538,7 @@ index 0000000..2b709da
 +        }
 +    }
 +
++    @Suppress("UNCHECKED_CAST")
 +    override fun onViewStateRestored(savedInstanceState: Bundle?) {
 +        super.onViewStateRestored(savedInstanceState)
 +        (childFragmentManager.findFragmentByTag(DATE_PICKER_TAG) as? MaterialDatePicker<Long>)
@@ -1559,7 +1560,7 @@ index 0000000..6ccf9b5
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 new file mode 100644
-index 0000000..2980d5a
+index 0000000..23975e1
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 @@ -0,0 +1,252 @@
@@ -1722,8 +1723,8 @@ index 0000000..2980d5a
 +    // meaningful words.
 +    private fun newsWords(postModel: PostModel, site: SiteModel?): Set<String> {
 +        val words = mutableSetOf<String>()
-+        words += meaningfulWords(postModel.title ?: "")
-+        postModel.slug?.let { words += meaningfulWords(it) }
++        words += meaningfulWords(postModel.title)
++        words += meaningfulWords(postModel.slug)
 +        postModel.tagNameList.forEach { words += meaningfulWords(it) }
 +        if (site != null) {
 +            val categoryIds = postModel.categoryIdList
