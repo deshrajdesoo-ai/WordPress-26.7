@@ -507,6 +507,157 @@ index 0000000..6b768c7
 +        return warnings
 +    }
 +}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
+new file mode 100644
+index 0000000..8b724cd
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
+@@ -0,0 +1,145 @@
++package org.wordpress.android.ui.posts
++
++import android.Manifest
++import android.content.ContentUris
++import android.content.Context
++import android.content.pm.PackageManager
++import android.net.Uri
++import android.os.Build
++import android.provider.MediaStore
++import androidx.core.content.ContextCompat
++import dagger.hilt.android.qualifiers.ApplicationContext
++import org.wordpress.android.fluxc.model.PostModel
++import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.ui.posts.FeaturedImageHelper.EnqueueFeaturedImageResult
++import org.wordpress.android.ui.uploads.UploadServiceFacade
++import org.wordpress.android.util.AppLog
++import javax.inject.Inject
++
++/**
++ * Right News: automatically attaches a featured image to a post.
++ *
++ * Desh names the photo file after the post slug — with spaces instead of
++ * hyphens, e.g. "Allahabad High Court UPESSC Result.jpg" — and saves it in
++ * the phone's Download folder. On save, if the post has no featured image
++ * yet, the newest Downloads photo whose name matches the post slug is
++ * queued as the featured image. No match means nothing happens: Desh
++ * picks the photo himself in that case.
++ *
++ * The upload itself goes through FeaturedImageHelper: the media is marked
++ * locally as featured, and UploadService attaches it to the post when the
++ * upload completes and the post is next uploaded — the same flow as
++ * picking a featured image by hand.
++ */
++class AutoFeaturedImageUseCase @Inject constructor(
++    @ApplicationContext private val appContext: Context,
++    private val featuredImageHelper: FeaturedImageHelper,
++    private val uploadServiceFacade: UploadServiceFacade
++) {
++    private data class PhotoCandidate(
++        val uri: Uri,
++        val displayName: String,
++        val mimeType: String?
++    )
++
++    fun maybeQueueAutoFeaturedImage(postModel: PostModel, site: SiteModel?): Boolean {
++        if (site == null || postModel.isPage) return false
++        if (postModel.hasFeaturedImage()) return false
++        val slug = postModel.slug
++        if (slug.isNullOrBlank()) return false
++        if (!hasMediaPermission()) {
++            AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: no media permission, skipping")
++            return false
++        }
++        if (uploadServiceFacade.getPendingOrInProgressFeaturedImageUploadForPost(postModel) != null) {
++            return false
++        }
++        val photo = findMatchingPhoto(slug) ?: return false
++        val result = featuredImageHelper.queueFeaturedImageForUpload(
++            postModel.id, site, photo.uri, photo.mimeType
++        )
++        if (result == EnqueueFeaturedImageResult.SUCCESS) {
++            AppLog.d(
++                AppLog.T.MEDIA,
++                "AutoFeaturedImage: queued ${photo.displayName} as featured image for slug $slug"
++            )
++            return true
++        }
++        AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: queue failed ($result) for slug $slug")
++        return false
++    }
++
++    private fun hasMediaPermission(): Boolean {
++        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++            Manifest.permission.READ_MEDIA_IMAGES
++        } else {
++            Manifest.permission.READ_EXTERNAL_STORAGE
++        }
++        return ContextCompat.checkSelfPermission(appContext, permission) ==
++            PackageManager.PERMISSION_GRANTED
++    }
++
++    private fun findMatchingPhoto(slug: String): PhotoCandidate? {
++        val expectedWords = wordsOf(slug)
++        if (expectedWords.isEmpty()) return null
++        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
++        val projection = arrayOf(
++            MediaStore.Images.Media._ID,
++            MediaStore.Images.Media.DISPLAY_NAME,
++            MediaStore.Images.Media.MIME_TYPE,
++            MediaStore.Images.Media.DATE_ADDED
++        )
++        // Downloads folder only. RELATIVE_PATH needs API 29+; below that,
++        // fall back to matching the file path.
++        val selection: String
++        val selectionArgs: Array<String>
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            selection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
++            selectionArgs = arrayOf("Download/%")
++        } else {
++            selection = "${MediaStore.Images.Media.DATA} LIKE ?"
++            selectionArgs = arrayOf("%/Download/%")
++        }
++        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
++        try {
++            appContext.contentResolver.query(
++                collection, projection, selection, selectionArgs, sortOrder
++            )?.use { cursor ->
++                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
++                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
++                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
++                while (cursor.moveToNext()) {
++                    val displayName = cursor.getString(nameCol) ?: continue
++                    if (wordsOf(stripExtension(displayName)) == expectedWords) {
++                        val id = cursor.getLong(idCol)
++                        return PhotoCandidate(
++                            uri = ContentUris.withAppendedId(collection, id),
++                            displayName = displayName,
++                            mimeType = cursor.getString(mimeCol)
++                        )
++                    }
++                }
++            }
++        } catch (e: Exception) {
++            AppLog.e(AppLog.T.MEDIA, "AutoFeaturedImage: Downloads query failed", e)
++            return null
++        }
++        return null
++    }
++
++    private fun stripExtension(displayName: String): String {
++        val dot = displayName.lastIndexOf('.')
++        val base = if (dot > 0) displayName.substring(0, dot) else displayName
++        // "Shimla Snowfall (1)" is a repeat download of "Shimla Snowfall".
++        return base.replace(Regex("\\s*\\(\\d+\\)$"), "")
++    }
++
++    private fun wordsOf(name: String): List<String> {
++        // "Allahabad High Court UPESSC Result" and
++        // "allahabad-high-court-upessc-result" must match: split on anything
++        // that is not a letter or digit.
++        return name.lowercase()
++            .split(Regex("[^a-z0-9]+"))
++            .filter { it.isNotEmpty() }
++    }
++}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt
 new file mode 100644
 index 0000000..e773ca0
@@ -750,34 +901,39 @@ index db39a7b..ad11566 100644
  
          // Set text of the primary action button in the ActionBar
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
-index c4fc6e4..0a63947 100644
+index c4fc6e4..172dd5b 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
-@@ -22,6 +22,7 @@ import org.wordpress.android.fluxc.store.PostStore.OnPostUploaded
+@@ -22,6 +22,8 @@ import org.wordpress.android.fluxc.store.PostStore.OnPostUploaded
  import org.wordpress.android.fluxc.store.PostStore.RemotePostPayload
  import org.wordpress.android.fluxc.store.SiteStore
  import org.wordpress.android.modules.UI_THREAD
 +import org.wordpress.android.ui.posts.ApplyPostMetaUseCase
++import org.wordpress.android.ui.posts.AutoFeaturedImageUseCase
  import org.wordpress.android.ui.posts.EditPostRepository
  import org.wordpress.android.ui.posts.EditPostRepository.UpdatePostResult
  import org.wordpress.android.ui.posts.IPostFreshnessChecker
-@@ -53,7 +54,8 @@ class StorePostViewModel
+@@ -53,7 +55,9 @@ class StorePostViewModel
      private val networkUtils: NetworkUtilsWrapper,
      private val dispatcher: Dispatcher,
      private val postFreshnessChecker: IPostFreshnessChecker,
 -    private val postConflictResolutionFeatureConfig: PostConflictResolutionFeatureConfig
 +    private val postConflictResolutionFeatureConfig: PostConflictResolutionFeatureConfig,
-+    private val applyPostMetaUseCase: ApplyPostMetaUseCase
++    private val applyPostMetaUseCase: ApplyPostMetaUseCase,
++    private val autoFeaturedImageUseCase: AutoFeaturedImageUseCase
  ) : ScopedViewModel(uiCoroutineDispatcher), DialogVisibilityProvider {
      private var debounceCounter = 0
      private var saveJob: Job? = null
-@@ -187,7 +189,10 @@ class StorePostViewModel
+@@ -187,7 +191,13 @@ class StorePostViewModel
          if (contentChanged) {
              editedPost.setContent(content)
          }
 -        return titleChanged || contentChanged
 +        val site = siteStore.getSiteByLocalId(editedPost.localSiteId)
 +        val metaWarnings = applyPostMetaUseCase.apply(editedPost, site)
++        // Right News: if the post has no featured image yet, queue the
++        // Downloads photo named after the post slug as the featured image.
++        autoFeaturedImageUseCase.maybeQueueAutoFeaturedImage(editedPost, site)
 +        val metaChanged = metaWarnings.isNotEmpty() || editedPost.content != content
 +        return titleChanged || contentChanged || metaChanged
      }
@@ -1423,40 +1579,46 @@ index 0000000..77b0819
 +    }
 +}
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
-index 391f9c0..731e06a 100644
+index 391f9c0..6f8a97e 100644
 --- a/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
 +++ b/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
-@@ -21,6 +21,7 @@ import org.wordpress.android.fluxc.model.PostImmutableModel
+@@ -21,6 +21,8 @@ import org.wordpress.android.fluxc.model.PostImmutableModel
  import org.wordpress.android.fluxc.model.PostModel
  import org.wordpress.android.fluxc.model.SiteModel
  import org.wordpress.android.fluxc.store.SiteStore
 +import org.wordpress.android.ui.posts.ApplyPostMetaUseCase
++import org.wordpress.android.ui.posts.AutoFeaturedImageUseCase
  import org.wordpress.android.ui.posts.EditPostRepository
  import org.wordpress.android.ui.posts.EditPostRepository.UpdatePostResult
  import org.wordpress.android.ui.posts.IPostFreshnessChecker
-@@ -67,6 +68,9 @@ class StorePostViewModelTest : BaseUnitTest() {
+@@ -67,6 +69,12 @@ class StorePostViewModelTest : BaseUnitTest() {
      @Mock
      lateinit var mPostConflictResolutionFeatureConfig: PostConflictResolutionFeatureConfig
  
 +    @Mock
 +    lateinit var applyPostMetaUseCase: ApplyPostMetaUseCase
 +
++    @Mock
++    lateinit var autoFeaturedImageUseCase: AutoFeaturedImageUseCase
++
      private lateinit var viewModel: StorePostViewModel
      private val title = "title"
      private val updatedTitle = "updatedTitle"
-@@ -89,8 +93,10 @@ class StorePostViewModelTest : BaseUnitTest() {
+@@ -89,8 +97,12 @@ class StorePostViewModelTest : BaseUnitTest() {
              networkUtils,
              dispatcher,
              postFreshnessChecker,
 -            mPostConflictResolutionFeatureConfig
 +            mPostConflictResolutionFeatureConfig,
-+            applyPostMetaUseCase
++            applyPostMetaUseCase,
++            autoFeaturedImageUseCase
          )
 +        whenever(applyPostMetaUseCase.apply(any(), any())).thenReturn(emptyList())
++        whenever(autoFeaturedImageUseCase.maybeQueueAutoFeaturedImage(any(), any())).thenReturn(false)
          postModel.setId(postId)
          postModel.setTitle(title)
          postModel.setContent(content)
-@@ -147,6 +153,23 @@ class StorePostViewModelTest : BaseUnitTest() {
+@@ -147,6 +159,23 @@ class StorePostViewModelTest : BaseUnitTest() {
          assertThat(postUpdated).isFalse()
      }
  
