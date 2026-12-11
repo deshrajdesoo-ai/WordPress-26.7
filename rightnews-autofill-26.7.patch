@@ -52,16 +52,1453 @@ index 175a865..e98f6f0 100644
          }
      }
  
+diff --git a/WordPress/src/main/AndroidManifest.xml b/WordPress/src/main/AndroidManifest.xml
+index 2c2cff1..432ffa6 100644
+--- a/WordPress/src/main/AndroidManifest.xml
++++ b/WordPress/src/main/AndroidManifest.xml
+@@ -987,6 +987,10 @@
+             android:name=".ui.activitylog.list.ActivityLogListActivity"
+             android:label="@string/activity_log"
+             android:theme="@style/WordPress.NoActionBar"/>
++        <activity
++            android:name=".ui.mysite.authorposts.AuthorPostsActivity"
++            android:label="@string/posts"
++            android:theme="@style/WordPress.NoActionBar"/>
+         <activity
+             android:name=".ui.activitylog.detail.ActivityLogDetailActivity"
+             android:label="@string/activity_log_event"
+diff --git a/WordPress/src/main/java/org/wordpress/android/modules/AppComponent.java b/WordPress/src/main/java/org/wordpress/android/modules/AppComponent.java
+index c14934c..49ab29c 100644
+--- a/WordPress/src/main/java/org/wordpress/android/modules/AppComponent.java
++++ b/WordPress/src/main/java/org/wordpress/android/modules/AppComponent.java
+@@ -58,6 +58,7 @@ import org.wordpress.android.ui.mediapicker.MediaPickerActivity;
+ import org.wordpress.android.ui.mediapicker.MediaPickerFragment;
+ import org.wordpress.android.ui.mlp.ModalLayoutPickerFragment;
+ import org.wordpress.android.ui.mysite.MySiteFragment;
++import org.wordpress.android.ui.mysite.authorposts.AuthorPostsFragment;
+ import org.wordpress.android.ui.notifications.DismissNotificationReceiver;
+ import org.wordpress.android.ui.notifications.NotificationsDetailActivity;
+ import org.wordpress.android.ui.notifications.NotificationsDetailListFragment;
+@@ -344,6 +345,8 @@ public interface AppComponent {
+ 
+     void inject(ActivityLogListFragment object);
+ 
++    void inject(AuthorPostsFragment object);
++
+     void inject(ActivityLogDetailFragment object);
+ 
+     void inject(ThreatDetailsFragment object);
+diff --git a/WordPress/src/main/java/org/wordpress/android/modules/ViewModelModule.java b/WordPress/src/main/java/org/wordpress/android/modules/ViewModelModule.java
+index 6415f1e..fb9804c 100644
+--- a/WordPress/src/main/java/org/wordpress/android/modules/ViewModelModule.java
++++ b/WordPress/src/main/java/org/wordpress/android/modules/ViewModelModule.java
+@@ -26,6 +26,7 @@ import org.wordpress.android.ui.jetpack.restore.RestoreViewModel;
+ import org.wordpress.android.ui.jetpack.scan.details.ThreatDetailsViewModel;
+ import org.wordpress.android.ui.mediapicker.MediaPickerViewModel;
+ import org.wordpress.android.ui.mysite.MySiteViewModel;
++import org.wordpress.android.ui.mysite.authorposts.AuthorPostsViewModel;
+ import org.wordpress.android.ui.people.PeopleInviteViewModel;
+ import org.wordpress.android.ui.posts.BasicDialogViewModel;
+ import org.wordpress.android.ui.posts.EditPostAuthViewModel;
+@@ -114,6 +115,11 @@ abstract class ViewModelModule {
+     @ViewModelKey(ActivityLogViewModel.class)
+     abstract ViewModel activityLogViewModel(ActivityLogViewModel viewModel);
+ 
++    @Binds
++    @IntoMap
++    @ViewModelKey(AuthorPostsViewModel.class)
++    abstract ViewModel authorPostsViewModel(AuthorPostsViewModel viewModel);
++
+     @Binds
+     @IntoMap
+     @ViewModelKey(PagesViewModel.class)
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/ActivityLauncher.java b/WordPress/src/main/java/org/wordpress/android/ui/ActivityLauncher.java
+index 54d7ed6..918d80b 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/ActivityLauncher.java
++++ b/WordPress/src/main/java/org/wordpress/android/ui/ActivityLauncher.java
+@@ -80,6 +80,7 @@ import org.wordpress.android.ui.main.feedbackform.FeedbackFormActivity;
+ import org.wordpress.android.ui.main.jetpack.migration.JetpackMigrationActivity;
+ import org.wordpress.android.ui.media.MediaBrowserActivity;
+ import org.wordpress.android.ui.media.MediaBrowserType;
++import org.wordpress.android.ui.mysite.authorposts.AuthorPostsActivity;
+ import org.wordpress.android.ui.pages.PageParentActivity;
+ import org.wordpress.android.ui.pages.PagesActivity;
+ import org.wordpress.android.ui.people.PeopleManagementActivity;
+@@ -849,6 +850,18 @@ public class ActivityLauncher {
+         activity.startActivity(intent);
+     }
+ 
++    public static void viewAuthorPosts(Activity activity, SiteModel site, long authorId, String authorName) {
++        if (site == null) {
++            ToastUtils.showToast(activity, R.string.blog_not_found, ToastUtils.Duration.SHORT);
++            return;
++        }
++        Intent intent = new Intent(activity, AuthorPostsActivity.class);
++        intent.putExtra(WordPress.SITE, site);
++        intent.putExtra(AuthorPostsActivity.EXTRA_AUTHOR_ID, authorId);
++        intent.putExtra(AuthorPostsActivity.EXTRA_AUTHOR_NAME, authorName);
++        activity.startActivity(intent);
++    }
++
+     public static void viewBackupList(Activity activity, SiteModel site) {
+         if (site == null) {
+             ToastUtils.showToast(activity, R.string.blog_not_found, ToastUtils.Duration.SHORT);
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/main/MeFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/main/MeFragment.kt
+index f46f1bf..ddf3144 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/main/MeFragment.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/main/MeFragment.kt
+@@ -59,6 +59,7 @@ import org.wordpress.android.ui.main.utils.MeGravatarLoader
+ import org.wordpress.android.ui.mysite.jetpackbadge.JetpackPoweredBottomSheetFragment
+ import org.wordpress.android.ui.notifications.utils.NotificationsUtils
+ import org.wordpress.android.ui.prefs.AppPrefsWrapper
++import org.wordpress.android.ui.prefs.DeshRajPrefs
+ import org.wordpress.android.ui.prefs.experimentalfeatures.ExperimentalFeatures
+ import org.wordpress.android.ui.utils.UiHelpers
+ import org.wordpress.android.ui.utils.UiString
+@@ -124,6 +125,9 @@ class MeFragment : Fragment(R.layout.me_fragment), OnScrollToTopListener {
+     @Inject
+     lateinit var appPrefsWrapper: AppPrefsWrapper
+ 
++    @Inject
++    lateinit var deshRajPrefs: DeshRajPrefs
++
+     @Inject
+     lateinit var uiHelpers: UiHelpers
+ 
+@@ -176,6 +180,8 @@ class MeFragment : Fragment(R.layout.me_fragment), OnScrollToTopListener {
+ 
+         addJetpackBadgeIfNeeded()
+ 
++        setupDeshRajModificationToggles()
++
+         val showPickerListener = OnClickListener {
+             AnalyticsTracker.track(ME_GRAVATAR_TAPPED)
+             showAvatarPicker()
+@@ -244,6 +250,51 @@ class MeFragment : Fragment(R.layout.me_fragment), OnScrollToTopListener {
+         }
+     }
+ 
++    // Right News: "Desh Raj Modification" toggles — states persist via
++    // DeshRajPrefs. Toggle 1 shows the meta syntax example when ON;
++    // toggle 2 shows the photo-mode choice (slug name / old-to-new) when ON.
++    private fun MeFragmentBinding.setupDeshRajModificationToggles() {
++        deshRajMetaSwitch.isChecked = deshRajPrefs.isDeshRajMetaEnabled()
++        deshRajMetaExample.isVisible = deshRajMetaSwitch.isChecked
++        deshRajMetaRow.setOnClickListener { deshRajMetaSwitch.toggle() }
++        deshRajMetaSwitch.setOnCheckedChangeListener { _, isChecked ->
++            deshRajPrefs.setDeshRajMetaEnabled(isChecked)
++            deshRajMetaExample.isVisible = isChecked
++        }
++
++        autoFeaturedImageSwitch.isChecked = deshRajPrefs.isAutoFeaturedImageEnabled()
++        autoFeaturedImageModeGroup.isVisible = autoFeaturedImageSwitch.isChecked
++        when (deshRajPrefs.getAutoFeaturedImageMode()) {
++            DeshRajPrefs.AutoFeaturedImageMode.SLUG_NAME -> autoFeaturedImageModeSlug.isChecked = true
++            DeshRajPrefs.AutoFeaturedImageMode.OLD_TO_NEW -> autoFeaturedImageModeOldToNew.isChecked = true
++        }
++        autoFeaturedImageRow.setOnClickListener { autoFeaturedImageSwitch.toggle() }
++        autoFeaturedImageSwitch.setOnCheckedChangeListener { _, isChecked ->
++            deshRajPrefs.setAutoFeaturedImageEnabled(isChecked)
++            autoFeaturedImageModeGroup.isVisible = isChecked
++        }
++        autoFeaturedImageModeGroup.setOnCheckedChangeListener { _, checkedId ->
++            when (checkedId) {
++                R.id.auto_featured_image_mode_slug ->
++                    deshRajPrefs.setAutoFeaturedImageMode(DeshRajPrefs.AutoFeaturedImageMode.SLUG_NAME)
++                R.id.auto_featured_image_mode_old_to_new ->
++                    deshRajPrefs.setAutoFeaturedImageMode(DeshRajPrefs.AutoFeaturedImageMode.OLD_TO_NEW)
++            }
++        }
++
++        postSettingsButtonSwitch.isChecked = deshRajPrefs.isPostSettingsButtonEnabled()
++        postSettingsButtonRow.setOnClickListener { postSettingsButtonSwitch.toggle() }
++        postSettingsButtonSwitch.setOnCheckedChangeListener { _, isChecked ->
++            deshRajPrefs.setPostSettingsButtonEnabled(isChecked)
++        }
++
++        emptyParagraphFixSwitch.isChecked = deshRajPrefs.isEmptyParagraphFixEnabled()
++        emptyParagraphFixRow.setOnClickListener { emptyParagraphFixSwitch.toggle() }
++        emptyParagraphFixSwitch.setOnCheckedChangeListener { _, isChecked ->
++            deshRajPrefs.setEmptyParagraphFixEnabled(isChecked)
++        }
++    }
++
+     private fun MeFragmentBinding.showAvatarPicker() {
+         appLogWrapper.d(AppLog.T.MAIN, "Gravatar: Opening avatar editor")
+         withVeryfiedEmail(unverifiedEmailMessageRes = R.string.avatar_update_email_unverified) {
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapter.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapter.kt
+index 03535d8..3380358 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapter.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapter.kt
+@@ -6,6 +6,7 @@ import androidx.recyclerview.widget.ListAdapter
+ import org.wordpress.android.fluxc.store.AccountStore
+ import org.wordpress.android.ui.main.utils.MeGravatarLoader
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.ActivityCard
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.BlazeCard.BlazeCampaignsCardModel
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.BlazeCard.PromoteWithBlazeCard
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.BloganuaryNudgeCardModel
+@@ -34,6 +35,7 @@ import org.wordpress.android.ui.mysite.MySiteCardAndItem.JetpackBadge
+ import org.wordpress.android.ui.mysite.cards.blaze.BlazeCampaignsCardViewHolder
+ import org.wordpress.android.ui.mysite.cards.blaze.PromoteWithBlazeCardViewHolder
+ import org.wordpress.android.ui.mysite.cards.dashboard.activity.ActivityCardViewHolder
++import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsCardViewHolder
+ import org.wordpress.android.ui.mysite.cards.dashboard.bloganuary.BloganuaryNudgeCardViewHolder
+ import org.wordpress.android.ui.mysite.cards.dashboard.bloggingprompts.BloggingPromptCardViewHolder
+ import org.wordpress.android.ui.mysite.cards.dashboard.bloggingprompts.BloggingPromptsCardAnalyticsTracker
+@@ -116,6 +118,7 @@ class MySiteAdapter(
+             MySiteCardAndItem.Type.DASHBOARD_PLANS_CARD.ordinal -> PlansCardViewHolder(parent, uiHelpers)
+             MySiteCardAndItem.Type.PAGES_CARD.ordinal -> PagesCardViewHolder(parent, uiHelpers)
+             MySiteCardAndItem.Type.ACTIVITY_CARD.ordinal -> ActivityCardViewHolder(parent, uiHelpers)
++            MySiteCardAndItem.Type.AUTHOR_STATS_CARD.ordinal -> AuthorStatsCardViewHolder(parent, uiHelpers)
+ 
+             MySiteCardAndItem.Type.JETPACK_BADGE.ordinal -> MySiteJetpackBadgeViewHolder(parent, uiHelpers)
+             MySiteCardAndItem.Type.SINGLE_ACTION_CARD.ordinal -> SingleActionCardViewHolder(parent)
+@@ -154,6 +157,7 @@ class MySiteAdapter(
+             is PlansCardViewHolder -> holder.bind(getItem(position)  as DashboardPlansCard)
+             is PagesCardViewHolder -> holder.bind(getItem(position)  as PagesCard)
+             is ActivityCardViewHolder -> holder.bind(getItem(position)  as ActivityCard)
++            is AuthorStatsCardViewHolder -> holder.bind(getItem(position)  as AuthorStatsCard)
+             is SingleActionCardViewHolder -> holder.bind(getItem(position) as SingleActionCard)
+             is JetpackFeatureCardViewHolder -> holder.bind(getItem(position) as JetpackFeatureCard)
+             is SwitchToJetpackMenuCardViewHolder -> holder.bind(getItem(position) as JetpackSwitchMenu)
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapterDiffCallback.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapterDiffCallback.kt
+index c86cd26..baa2cc4 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapterDiffCallback.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteAdapterDiffCallback.kt
+@@ -2,6 +2,7 @@ package org.wordpress.android.ui.mysite
+ 
+ import androidx.recyclerview.widget.DiffUtil
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.ActivityCard
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.BlazeCard.BlazeCampaignsCardModel
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.BlazeCard.PromoteWithBlazeCard
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.BloganuaryNudgeCardModel
+@@ -52,6 +53,7 @@ object MySiteAdapterDiffCallback : DiffUtil.ItemCallback<MySiteCardAndItem>() {
+             oldItem is DashboardPlansCard && updatedItem is DashboardPlansCard -> true
+             oldItem is PagesCard && updatedItem is PagesCard -> true
+             oldItem is ActivityCard && updatedItem is ActivityCard -> true
++            oldItem is AuthorStatsCard && updatedItem is AuthorStatsCard -> true
+             oldItem is JetpackBadge && updatedItem is JetpackBadge -> true
+             oldItem is SingleActionCard && updatedItem is SingleActionCard -> {
+                 oldItem.textResource == updatedItem.textResource
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
+index b1bd48a..b68a527 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
+@@ -56,6 +56,7 @@ sealed class MySiteCardAndItem(open val type: Type) {
+         PERSONALIZE_CARD,
+         WP_SOTW_2023_NUDGE_CARD,
+         DYNAMIC_DASHBOARD_CARD,
++        AUTHOR_STATS_CARD,
+     }
+ 
+     sealed class Card(
+@@ -345,6 +346,26 @@ sealed class MySiteCardAndItem(open val type: Type) {
+         data class NoCardsMessage(val title: UiString, val message: UiString) : Card(Type.NO_CARDS_MESSAGE)
+         data class PersonalizeCardModel(val onClick: () -> Unit) : Card(Type.PERSONALIZE_CARD)
+ 
++        data class AuthorStatsCard(
++            val title: UiString,
++            val state: AuthorStatsState,
++            val onRetryClick: ListItemInteraction? = null
++        ) : Card(Type.AUTHOR_STATS_CARD) {
++            sealed class AuthorStatsState {
++                object Loading : AuthorStatsState()
++                object Error : AuthorStatsState()
++                object Empty : AuthorStatsState()
++                data class Data(val authors: List<AuthorRow>) : AuthorStatsState()
++            }
++
++            data class AuthorRow(
++                val authorId: Long,
++                val authorName: UiString,
++                val postCount: Int,
++                val onClick: ListItemInteraction
++            )
++        }
++
+         data class Dynamic(
+             val id: String,
+             val rows: List<Row>,
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt
+index 70e91a5..f897069 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt
+@@ -678,6 +678,13 @@ class MySiteFragment : Fragment(R.layout.my_site_fragment),
+             action.campaignListingPageSource
+         )
+ 
++        is SiteNavigationAction.OpenAuthorPosts -> ActivityLauncher.viewAuthorPosts(
++            requireActivity(),
++            action.site,
++            action.authorId,
++            action.authorName
++        )
++
+         is SiteNavigationAction.OpenCampaignDetailPage -> activityNavigator.navigateToCampaignDetailPage(
+             requireActivity(),
+             action.campaignId,
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt
+index 0e10250..8d5ea99 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt
+@@ -81,6 +81,12 @@ sealed class SiteNavigationAction {
+ 
+     object OpenApplicationPasswordsList : SiteNavigationAction()
+ 
++    data class OpenAuthorPosts(
++        val site: SiteModel,
++        val authorId: Long,
++        val authorName: String
++    ) : SiteNavigationAction()
++
+     data class OpenMenus(val site: SiteModel) : SiteNavigationAction()
+     data class OpenApplicationPasswordAuthentication(val url: String) : SiteNavigationAction()
+     // alternativeUrl used to open the web view authentication if necessary
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsActivity.kt
+new file mode 100644
+index 0000000..5164c19
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsActivity.kt
+@@ -0,0 +1,39 @@
++package org.wordpress.android.ui.mysite.authorposts
++
++import android.os.Bundle
++import android.view.MenuItem
++import org.wordpress.android.databinding.ActivityAuthorPostsBinding
++import org.wordpress.android.ui.main.BaseAppCompatActivity
++import android.R as AndroidR
++
++/**
++ * Host activity for [AuthorPostsFragment]. Launched from the "Author Stats" dashboard
++ * card via [org.wordpress.android.ui.ActivityLauncher.viewAuthorPosts].
++ */
++class AuthorPostsActivity : BaseAppCompatActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        with(ActivityAuthorPostsBinding.inflate(layoutInflater)) {
++            setContentView(root)
++            setSupportActionBar(toolbarMain)
++        }
++        supportActionBar?.let {
++            it.setHomeButtonEnabled(true)
++            it.setDisplayHomeAsUpEnabled(true)
++        }
++        title = intent.getStringExtra(EXTRA_AUTHOR_NAME).orEmpty()
++    }
++
++    override fun onOptionsItemSelected(item: MenuItem): Boolean {
++        if (item.itemId == AndroidR.id.home) {
++            onBackPressedDispatcher.onBackPressed()
++            return true
++        }
++        return super.onOptionsItemSelected(item)
++    }
++
++    companion object {
++        const val EXTRA_AUTHOR_ID = "author_id"
++        const val EXTRA_AUTHOR_NAME = "author_name"
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsAdapter.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsAdapter.kt
+new file mode 100644
+index 0000000..673a337
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsAdapter.kt
+@@ -0,0 +1,62 @@
++package org.wordpress.android.ui.mysite.authorposts
++
++import android.view.ViewGroup
++import androidx.recyclerview.widget.DiffUtil
++import androidx.recyclerview.widget.RecyclerView.Adapter
++import androidx.recyclerview.widget.RecyclerView.ViewHolder
++import org.wordpress.android.databinding.AuthorPostRowBinding
++import org.wordpress.android.ui.mysite.authorposts.AuthorPostsViewModel.AuthorPostItem
++import org.wordpress.android.ui.utils.UiHelpers
++import org.wordpress.android.util.extensions.viewBinding
++
++class AuthorPostsAdapter(
++    private val uiHelpers: UiHelpers,
++    private val onPostClick: (AuthorPostItem) -> Unit
++) : Adapter<AuthorPostsAdapter.AuthorPostViewHolder>() {
++    private val items = mutableListOf<AuthorPostItem>()
++
++    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
++        AuthorPostViewHolder(parent.viewBinding(AuthorPostRowBinding::inflate), uiHelpers, onPostClick)
++
++    override fun getItemCount(): Int = items.size
++
++    override fun onBindViewHolder(holder: AuthorPostViewHolder, position: Int) {
++        holder.bind(items[position])
++    }
++
++    fun update(newItems: List<AuthorPostItem>) {
++        val diffResult = DiffUtil.calculateDiff(AuthorPostsDiffUtil(items, newItems))
++        items.clear()
++        items.addAll(newItems)
++        diffResult.dispatchUpdatesTo(this)
++    }
++
++    private class AuthorPostsDiffUtil(
++        private val oldList: List<AuthorPostItem>,
++        private val newList: List<AuthorPostItem>
++    ) : DiffUtil.Callback() {
++        override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
++            return oldList[oldItemPosition].remotePostId == newList[newItemPosition].remotePostId
++        }
++
++        override fun getOldListSize(): Int = oldList.size
++
++        override fun getNewListSize(): Int = newList.size
++
++        override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
++            return oldList[oldItemPosition] == newList[newItemPosition]
++        }
++    }
++
++    class AuthorPostViewHolder(
++        private val binding: AuthorPostRowBinding,
++        private val uiHelpers: UiHelpers,
++        private val onPostClick: (AuthorPostItem) -> Unit
++    ) : ViewHolder(binding.root) {
++        fun bind(item: AuthorPostItem) = with(binding) {
++            uiHelpers.setTextOrHide(postTitle, item.title)
++            uiHelpers.setTextOrHide(postTime, item.time)
++            itemView.setOnClickListener { onPostClick(item) }
++        }
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsFragment.kt
+new file mode 100644
+index 0000000..2b709da
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsFragment.kt
+@@ -0,0 +1,154 @@
++package org.wordpress.android.ui.mysite.authorposts
++
++import android.os.Bundle
++import android.view.View
++import androidx.fragment.app.Fragment
++import androidx.lifecycle.ViewModelProvider
++import androidx.recyclerview.widget.LinearLayoutManager
++import androidx.recyclerview.widget.RecyclerView
++import com.google.android.material.datepicker.CalendarConstraints
++import com.google.android.material.datepicker.DateValidatorPointBackward
++import com.google.android.material.datepicker.MaterialDatePicker
++import org.wordpress.android.R
++import org.wordpress.android.WordPress
++import org.wordpress.android.databinding.AuthorPostsFragmentBinding
++import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.ui.ActivityLauncher
++import org.wordpress.android.ui.WPWebViewActivity
++import org.wordpress.android.ui.mysite.authorposts.AuthorPostsViewModel.Navigation
++import org.wordpress.android.ui.mysite.authorposts.AuthorPostsViewModel.UiState
++import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsRepository
++import org.wordpress.android.ui.utils.UiHelpers
++import org.wordpress.android.util.ToastUtils
++import org.wordpress.android.util.extensions.getSerializableExtraCompat
++import org.wordpress.android.viewmodel.observeEvent
++import javax.inject.Inject
++
++private const val DATE_PICKER_TAG = "author_posts_date_picker_tag"
++
++/**
++ * One author's published posts for a single day, with previous/next day navigation
++ * and a date picker. Opened from the "Author Stats" dashboard card.
++ */
++class AuthorPostsFragment : Fragment(R.layout.author_posts_fragment) {
++    @Inject
++    lateinit var viewModelFactory: ViewModelProvider.Factory
++
++    @Inject
++    lateinit var uiHelpers: UiHelpers
++
++    private lateinit var viewModel: AuthorPostsViewModel
++    private lateinit var site: SiteModel
++
++    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
++        super.onViewCreated(view, savedInstanceState)
++
++        val nonNullActivity = requireActivity()
++        (nonNullActivity.application as WordPress).component().inject(this@AuthorPostsFragment)
++        viewModel = ViewModelProvider(
++            this@AuthorPostsFragment,
++            viewModelFactory
++        )[AuthorPostsViewModel::class.java]
++
++        site = requireNotNull(
++            nonNullActivity.intent.getSerializableExtraCompat<SiteModel>(WordPress.SITE)
++        )
++        val authorId = nonNullActivity.intent.getLongExtra(AuthorPostsActivity.EXTRA_AUTHOR_ID, 0L)
++
++        with(AuthorPostsFragmentBinding.bind(view)) {
++            postsList.layoutManager = LinearLayoutManager(nonNullActivity, RecyclerView.VERTICAL, false)
++            postsList.adapter = AuthorPostsAdapter(uiHelpers, viewModel::onPostClick)
++
++            previousDay.setOnClickListener { viewModel.onPreviousDayClick() }
++            nextDay.setOnClickListener { viewModel.onNextDayClick() }
++            dateLabel.setOnClickListener { showDatePicker() }
++            postsRetry.setOnClickListener { viewModel.onRetryClick() }
++            previousDay.contentDescription = getString(R.string.author_stats_previous_day)
++            nextDay.contentDescription = getString(R.string.author_stats_next_day)
++
++            setupObservers()
++            viewModel.start(site, authorId)
++        }
++    }
++
++    override fun onViewStateRestored(savedInstanceState: Bundle?) {
++        super.onViewStateRestored(savedInstanceState)
++        (childFragmentManager.findFragmentByTag(DATE_PICKER_TAG) as? MaterialDatePicker<Long>)
++            ?.addOnPositiveButtonClickListener { viewModel.onDatePicked(it) }
++    }
++
++    private fun AuthorPostsFragmentBinding.setupObservers() {
++        viewModel.uiState.observe(viewLifecycleOwner) { state ->
++            uiHelpers.setTextOrHide(dateLabel, state.dateLabel)
++            nextDay.isEnabled = state.isNextDayEnabled
++            nextDay.alpha = if (state.isNextDayEnabled) ENABLED_ALPHA else DISABLED_ALPHA
++            when (val content = state.content) {
++                UiState.Content.Loading -> {
++                    postsProgress.visibility = View.VISIBLE
++                    postsList.visibility = View.GONE
++                    postsEmpty.visibility = View.GONE
++                    postsError.visibility = View.GONE
++                }
++                UiState.Content.Error -> {
++                    postsProgress.visibility = View.GONE
++                    postsList.visibility = View.GONE
++                    postsEmpty.visibility = View.GONE
++                    postsError.visibility = View.VISIBLE
++                    postsErrorMessage.setText(R.string.author_stats_posts_error)
++                }
++                UiState.Content.Empty -> {
++                    postsProgress.visibility = View.GONE
++                    postsList.visibility = View.GONE
++                    postsError.visibility = View.GONE
++                    postsEmpty.visibility = View.VISIBLE
++                    postsEmpty.setText(R.string.author_stats_posts_empty)
++                }
++                is UiState.Content.Data -> {
++                    postsProgress.visibility = View.GONE
++                    postsEmpty.visibility = View.GONE
++                    postsError.visibility = View.GONE
++                    postsList.visibility = View.VISIBLE
++                    (postsList.adapter as AuthorPostsAdapter).update(content.posts)
++                }
++            }
++        }
++
++        viewModel.navigation.observeEvent(viewLifecycleOwner) { navigation ->
++            when (navigation) {
++                is Navigation.OpenEditor -> ActivityLauncher.editPostOrPageForResult(
++                    requireActivity(),
++                    site,
++                    navigation.post
++                )
++                is Navigation.OpenPostUrl -> WPWebViewActivity.openURL(requireActivity(), navigation.url)
++                Navigation.ShowPostNotFound -> ToastUtils.showToast(
++                    requireActivity(),
++                    R.string.post_not_found,
++                    ToastUtils.Duration.SHORT
++                )
++            }
++        }
++    }
++
++    private fun showDatePicker() {
++        val state = viewModel.uiState.value ?: return
++        val zoneId = AuthorStatsRepository.siteZoneId(site)
++        val picker = MaterialDatePicker.Builder.datePicker()
++            .setTheme(R.style.WordPress_MaterialCalendarFullscreenTheme)
++            .setCalendarConstraints(
++                CalendarConstraints.Builder()
++                    .setValidator(DateValidatorPointBackward.now())
++                    .setEnd(MaterialDatePicker.todayInUtcMilliseconds())
++                    .build()
++            )
++            .setSelection(AuthorStatsRepository.dateToPickerMillis(state.date, zoneId))
++            .build()
++        picker.addOnPositiveButtonClickListener { viewModel.onDatePicked(it) }
++        picker.show(childFragmentManager, DATE_PICKER_TAG)
++    }
++
++    companion object {
++        const val ENABLED_ALPHA = 1.0f
++        const val DISABLED_ALPHA = 0.3f
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsViewModel.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsViewModel.kt
+new file mode 100644
+index 0000000..15147e2
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/authorposts/AuthorPostsViewModel.kt
+@@ -0,0 +1,155 @@
++package org.wordpress.android.ui.mysite.authorposts
++
++import androidx.lifecycle.LiveData
++import androidx.lifecycle.MutableLiveData
++import androidx.lifecycle.ViewModel
++import androidx.lifecycle.viewModelScope
++import kotlinx.coroutines.launch
++import org.wordpress.android.fluxc.model.PostModel
++import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.fluxc.store.PostStore
++import org.wordpress.android.R
++import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsRepository
++import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsRepository.AuthorPostsResult
++import org.wordpress.android.ui.utils.UiString
++import org.wordpress.android.ui.utils.UiString.UiStringRes
++import org.wordpress.android.ui.utils.UiString.UiStringText
++import org.wordpress.android.viewmodel.Event
++import java.time.LocalDate
++import java.time.ZoneId
++import javax.inject.Inject
++
++/**
++ * Loads one author's published posts for a single day, with day-by-day navigation.
++ * "Today" is the current day in the site's timezone. Tapping a post opens it in the
++ * editor when the post is available in the local database; otherwise the post is
++ * opened in the in-app web view.
++ */
++class AuthorPostsViewModel @Inject constructor(
++    private val authorStatsRepository: AuthorStatsRepository,
++    private val postStore: PostStore
++) : ViewModel() {
++    data class UiState(
++        val date: LocalDate,
++        val dateLabel: UiString,
++        val isNextDayEnabled: Boolean,
++        val content: Content
++    ) {
++        sealed class Content {
++            object Loading : Content()
++            object Error : Content()
++            object Empty : Content()
++            data class Data(val posts: List<AuthorPostItem>) : Content()
++        }
++    }
++
++    data class AuthorPostItem(
++        val remotePostId: Long,
++        val title: UiString,
++        val time: UiString,
++        val url: String
++    )
++
++    sealed class Navigation {
++        data class OpenEditor(val post: PostModel) : Navigation()
++        data class OpenPostUrl(val url: String) : Navigation()
++        object ShowPostNotFound : Navigation()
++    }
++
++    private val _uiState = MutableLiveData<UiState>()
++    val uiState = _uiState as LiveData<UiState>
++
++    private val _navigation = MutableLiveData<Event<Navigation>>()
++    val navigation = _navigation
++
++    private lateinit var site: SiteModel
++    private lateinit var zoneId: ZoneId
++    private var authorId: Long = 0
++    private var isStarted = false
++
++    fun start(site: SiteModel, authorId: Long) {
++        if (isStarted) return
++        isStarted = true
++        this.site = site
++        this.authorId = authorId
++        this.zoneId = AuthorStatsRepository.siteZoneId(site)
++        load(AuthorStatsRepository.todayInSiteZone(site))
++    }
++
++    fun onPreviousDayClick() {
++        val currentDate = _uiState.value?.date ?: return
++        load(currentDate.minusDays(1))
++    }
++
++    fun onNextDayClick() {
++        val currentDate = _uiState.value?.date ?: return
++        val nextDate = currentDate.plusDays(1)
++        if (!nextDate.isAfter(AuthorStatsRepository.todayInSiteZone(site))) {
++            load(nextDate)
++        }
++    }
++
++    fun onDatePicked(pickerMillis: Long) {
++        load(AuthorStatsRepository.pickerMillisToDate(pickerMillis, zoneId))
++    }
++
++    fun onRetryClick() {
++        val currentDate = _uiState.value?.date ?: return
++        load(currentDate)
++    }
++
++    fun onPostClick(item: AuthorPostItem) {
++        val post = postStore.getPostByRemotePostId(item.remotePostId, site)
++        when {
++            post != null -> _navigation.value = Event(Navigation.OpenEditor(post))
++            item.url.isNotBlank() -> _navigation.value = Event(Navigation.OpenPostUrl(item.url))
++            else -> _navigation.value = Event(Navigation.ShowPostNotFound)
++        }
++    }
++
++    private fun load(date: LocalDate) {
++        _uiState.value = buildState(date, UiState.Content.Loading)
++        viewModelScope.launch {
++            val content = when (val result = authorStatsRepository.getAuthorPosts(site, authorId, date)) {
++                is AuthorPostsResult.Success -> {
++                    if (result.posts.isEmpty()) {
++                        UiState.Content.Empty
++                    } else {
++                        UiState.Content.Data(
++                            result.posts.map { post ->
++                                AuthorPostItem(
++                                    remotePostId = post.remotePostId,
++                                    title = if (post.title.isBlank()) {
++                                        UiStringRes(R.string.author_stats_untitled_post)
++                                    } else {
++                                        UiStringText(post.title)
++                                    },
++                                    time = UiStringText(
++                                        AuthorStatsRepository.formatPostTime(post.dateIso8601, zoneId)
++                                    ),
++                                    url = post.url
++                                )
++                            }
++                        )
++                    }
++                }
++                is AuthorPostsResult.Error -> UiState.Content.Error
++            }
++            _uiState.value = buildState(date, content)
++        }
++    }
++
++    private fun buildState(date: LocalDate, content: UiState.Content): UiState {
++        val today = AuthorStatsRepository.todayInSiteZone(site)
++        return UiState(
++            date = date,
++            dateLabel = if (date == today) {
++                UiStringRes(R.string.author_stats_today)
++            } else {
++                UiStringText(AuthorStatsRepository.formatDayLabel(date))
++            },
++            isNextDayEnabled = date.isBefore(today),
++            content = content
++        )
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardViewModelSlice.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardViewModelSlice.kt
+index 11a3bdb..57c11ec 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardViewModelSlice.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardViewModelSlice.kt
+@@ -21,6 +21,7 @@ import org.wordpress.android.ui.mysite.MySiteCardAndItem
+ import org.wordpress.android.ui.mysite.SiteNavigationAction
+ import org.wordpress.android.ui.mysite.cards.dashboard.activity.ActivityLogCardViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.activity.DashboardActivityLogCardFeatureUtils
++import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.pages.PagesCardViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.posts.PostsCardViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.todaysstats.TodaysStatsViewModelSlice
+@@ -48,6 +49,7 @@ class CardViewModelSlice @Inject constructor(
+     private val pagesCardViewModelSlice: PagesCardViewModelSlice,
+     private val dynamicCardsViewModelSlice: DynamicCardsViewModelSlice,
+     private val todaysStatsViewModelSlice: TodaysStatsViewModelSlice,
++    private val authorStatsViewModelSlice: AuthorStatsViewModelSlice,
+     private val postsCardViewModelSlice: PostsCardViewModelSlice,
+     private val activityLogCardViewModelSlice: ActivityLogCardViewModelSlice,
+     private val preferences: PreferenceUtils.PreferenceUtilsWrapper,
+@@ -65,14 +67,16 @@ class CardViewModelSlice @Inject constructor(
+     val uiModel: MutableLiveData<CardsState> = merge(
+         dynamicCardsViewModelSlice.topDynamicCards,
+         todaysStatsViewModelSlice.uiModel,
++        authorStatsViewModelSlice.uiModel,
+         pagesCardViewModelSlice.uiModel,
+         postsCardViewModelSlice.uiModel,
+         activityLogCardViewModelSlice.uiModel,
+         dynamicCardsViewModelSlice.bottomDynamicCards
+-    ) { topDynamicCards, todaysStatsCard, pagesCard, postsCard, activityCard, bottomDynamicCards ->
++    ) { topDynamicCards, todaysStatsCard, authorStatsCard, pagesCard, postsCard, activityCard, bottomDynamicCards ->
+         val state = mergeUiModels(
+             topDynamicCards,
+             todaysStatsCard,
++            authorStatsCard,
+             pagesCard,
+             postsCard,
+             activityCard,
+@@ -84,6 +88,7 @@ class CardViewModelSlice @Inject constructor(
+     private fun mergeUiModels(
+         topDynamicCards: List<MySiteCardAndItem.Card>?,
+         todaysStatsCard: MySiteCardAndItem.Card.TodaysStatsCard?,
++        authorStatsCard: MySiteCardAndItem.Card.AuthorStatsCard?,
+         pagesCard: MySiteCardAndItem.Card.PagesCard?,
+         postsCard: List<MySiteCardAndItem.Card>?,
+         activityCard: MySiteCardAndItem.Card.ActivityCard?,
+@@ -91,6 +96,7 @@ class CardViewModelSlice @Inject constructor(
+     ): CardsState {
+         val cards = mutableListOf<MySiteCardAndItem.Card>()
+         todaysStatsCard?.let { cards.add(todaysStatsCard) }
++        authorStatsCard?.let { cards.add(authorStatsCard) }
+         postsCard?.let { cards.addAll(postsCard) }
+         pagesCard?.let { cards.add(pagesCard) }
+         activityCard?.let { cards.add(activityCard) }
+@@ -102,6 +108,7 @@ class CardViewModelSlice @Inject constructor(
+         _onNavigation,
+         pagesCardViewModelSlice.onNavigation,
+         todaysStatsViewModelSlice.onNavigation,
++        authorStatsViewModelSlice.onNavigation,
+         postsCardViewModelSlice.onNavigation,
+         activityLogCardViewModelSlice.onNavigation,
+         dynamicCardsViewModelSlice.onNavigation,
+@@ -120,6 +127,7 @@ class CardViewModelSlice @Inject constructor(
+ 
+     fun initialize(scope: CoroutineScope) {
+         this.scope = scope
++        authorStatsViewModelSlice.initialize(scope)
+     }
+ 
+     fun buildCard(
+@@ -137,6 +145,7 @@ class CardViewModelSlice @Inject constructor(
+                 }
+         }
+         fetchCardsAndPostErrorIfAvailable(siteModel)
++        authorStatsViewModelSlice.buildCard(siteModel)
+     }
+ 
+     private fun fetchCardsAndPostErrorIfAvailable(
+@@ -264,6 +273,7 @@ class CardViewModelSlice @Inject constructor(
+         fetchJob?.cancel()
+         dynamicCardsViewModelSlice.clearValue()
+         todaysStatsViewModelSlice.clearValue()
++        authorStatsViewModelSlice.clearValue()
+         pagesCardViewModelSlice.clearValue()
+         postsCardViewModelSlice.clearValue()
+         activityLogCardViewModelSlice.clearValue()
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsShownTracker.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsShownTracker.kt
+index ee1fc3f..207c4ce 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsShownTracker.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsShownTracker.kt
+@@ -3,6 +3,7 @@ package org.wordpress.android.ui.mysite.cards.dashboard
+ import org.wordpress.android.analytics.AnalyticsTracker.Stat
+ import org.wordpress.android.ui.blaze.BlazeFlowSource
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.BloggingPromptCard.BloggingPromptCardWithData
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.DashboardPlansCard
+ import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.ErrorCard
+@@ -105,6 +106,12 @@ class CardsShownTracker @Inject constructor(
+                 Type.ACTIVITY.label
+             )
+         )
++        is AuthorStatsCard -> trackCardShown(
++            Pair(
++                card.type.toTypeValue().label,
++                Type.AUTHOR_STATS.label
++            )
++        )
+ 
+         is Card.QuickLinksItem -> trackCardShown(
+             Pair(
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsTracker.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsTracker.kt
+index d73a5ff..6fb9a81 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsTracker.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsTracker.kt
+@@ -25,6 +25,7 @@ class CardsTracker @Inject constructor(
+         ACTIVITY("activity_log"),
+         DASHBOARD_CARD_PLANS("dashboard_card_plans"),
+         PERSONALIZE_CARD("personalize"),
++        AUTHOR_STATS("author_stats"),
+         NO_CARDS("no_cards")
+     }
+ 
+@@ -49,6 +50,10 @@ class CardsTracker @Inject constructor(
+         PUBLISHED("published")
+     }
+ 
++    enum class AuthorStatsSubtype(val label: String) {
++        AUTHOR_ROW("author_row")
++    }
++
+     enum class BlazeSubtype(val label: String) {
+         NO_CAMPAIGNS("no_campaigns"),
+         CAMPAIGNS("campaigns")
+@@ -117,6 +122,7 @@ fun MySiteCardAndItem.Type.toTypeValue(): Type {
+         MySiteCardAndItem.Type.PAGES_CARD -> Type.PAGES
+         MySiteCardAndItem.Type.PAGES_CARD_ERROR -> Type.ERROR
+         MySiteCardAndItem.Type.ACTIVITY_CARD -> Type.ACTIVITY
++        MySiteCardAndItem.Type.AUTHOR_STATS_CARD -> Type.AUTHOR_STATS
+         else -> {
+             Type.ERROR
+         }
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt
+new file mode 100644
+index 0000000..1bfd2ef
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt
+@@ -0,0 +1,119 @@
++package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
++
++import android.view.View
++import android.view.ViewGroup
++import androidx.recyclerview.widget.DiffUtil
++import androidx.recyclerview.widget.RecyclerView.Adapter
++import org.wordpress.android.R
++import org.wordpress.android.databinding.AuthorStatsRowBinding
++import org.wordpress.android.databinding.MySiteAuthorStatsCardBinding
++import org.wordpress.android.databinding.MySiteCardToolbarBinding
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.AuthorRow
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.AuthorStatsState
++import org.wordpress.android.ui.mysite.MySiteCardAndItemViewHolder
++import org.wordpress.android.ui.utils.UiHelpers
++import org.wordpress.android.util.extensions.viewBinding
++
++class AuthorStatsCardViewHolder(
++    parent: ViewGroup,
++    private val uiHelpers: UiHelpers
++) : MySiteCardAndItemViewHolder<MySiteAuthorStatsCardBinding>(
++    parent.viewBinding(MySiteAuthorStatsCardBinding::inflate)
++) {
++    init {
++        binding.authorRows.adapter = AuthorStatsItemsAdapter(uiHelpers)
++    }
++
++    fun bind(card: AuthorStatsCard) = with(binding) {
++        mySiteToolbar.update(card)
++        when (val state = card.state) {
++            AuthorStatsState.Loading -> {
++                authorStatsProgress.visibility = View.VISIBLE
++                authorRows.visibility = View.GONE
++                authorStatsMessage.visibility = View.GONE
++                authorStatsRetry.visibility = View.GONE
++            }
++            AuthorStatsState.Error -> {
++                authorStatsProgress.visibility = View.GONE
++                authorRows.visibility = View.GONE
++                authorStatsMessage.visibility = View.VISIBLE
++                authorStatsMessage.setText(R.string.author_stats_error)
++                authorStatsRetry.visibility = View.VISIBLE
++                authorStatsRetry.setOnClickListener { card.onRetryClick?.click() }
++            }
++            AuthorStatsState.Empty -> {
++                authorStatsProgress.visibility = View.GONE
++                authorRows.visibility = View.GONE
++                authorStatsMessage.visibility = View.VISIBLE
++                authorStatsMessage.setText(R.string.author_stats_empty)
++                authorStatsRetry.visibility = View.GONE
++            }
++            is AuthorStatsState.Data -> {
++                authorStatsProgress.visibility = View.GONE
++                authorStatsMessage.visibility = View.GONE
++                authorStatsRetry.visibility = View.GONE
++                authorRows.visibility = View.VISIBLE
++                (authorRows.adapter as AuthorStatsItemsAdapter).update(state.authors)
++            }
++        }
++    }
++
++    private fun MySiteCardToolbarBinding.update(card: AuthorStatsCard) {
++        uiHelpers.setTextOrHide(mySiteCardToolbarTitle, card.title)
++        // This card has no overflow menu.
++        mySiteCardToolbarMore.visibility = View.GONE
++    }
++
++    private class AuthorStatsItemsAdapter(
++        private val uiHelpers: UiHelpers
++    ) : Adapter<AuthorStatsRowViewHolder>() {
++        private val items = mutableListOf<AuthorRow>()
++
++        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
++            AuthorStatsRowViewHolder(parent, uiHelpers)
++
++        override fun getItemCount(): Int = items.size
++
++        override fun onBindViewHolder(holder: AuthorStatsRowViewHolder, position: Int) {
++            holder.bind(items[position])
++        }
++
++        fun update(newItems: List<AuthorRow>) {
++            val diffResult = DiffUtil.calculateDiff(AuthorStatsItemsDiffUtil(items, newItems))
++            items.clear()
++            items.addAll(newItems)
++            diffResult.dispatchUpdatesTo(this)
++        }
++
++        private class AuthorStatsItemsDiffUtil(
++            private val oldList: List<AuthorRow>,
++            private val newList: List<AuthorRow>
++        ) : DiffUtil.Callback() {
++            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
++                return oldList[oldItemPosition].authorId == newList[newItemPosition].authorId
++            }
++
++            override fun getOldListSize(): Int = oldList.size
++
++            override fun getNewListSize(): Int = newList.size
++
++            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
++                return oldList[oldItemPosition] == newList[newItemPosition]
++            }
++        }
++    }
++
++    private class AuthorStatsRowViewHolder(
++        parent: ViewGroup,
++        private val uiHelpers: UiHelpers
++    ) : MySiteCardAndItemViewHolder<AuthorStatsRowBinding>(
++        parent.viewBinding(AuthorStatsRowBinding::inflate)
++    ) {
++        fun bind(row: AuthorRow) = with(binding) {
++            uiHelpers.setTextOrHide(authorName, row.authorName)
++            postCount.text = row.postCount.toString()
++            itemView.setOnClickListener { row.onClick.click() }
++        }
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsRepository.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsRepository.kt
+new file mode 100644
+index 0000000..3d88b54
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsRepository.kt
+@@ -0,0 +1,298 @@
++package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
++
++import androidx.core.text.HtmlCompat
++import com.google.gson.annotations.SerializedName
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
++import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.fluxc.network.rest.wpcom.WPComGsonRequestBuilder.Response
++import org.wordpress.android.fluxc.network.rest.wpcom.WPComNetwork
++import java.time.LocalDate
++import java.time.LocalDateTime
++import java.time.OffsetDateTime
++import java.time.ZoneId
++import java.time.ZoneOffset
++import java.time.format.DateTimeFormatter
++import java.util.Locale
++import javax.inject.Inject
++import kotlin.math.roundToInt
++
++/**
++ * Fetches per-author post counts and post lists for the Right News "Author Stats" feature
++ * using the WordPress.com REST API v1.1.
++ *
++ * Counting is efficient: a single request per author with `number=1` and the `found` field
++ * from the response body gives the exact total without downloading the posts.
++ */
++class AuthorStatsRepository @Inject constructor(
++    private val wpComNetwork: WPComNetwork
++) {
++    data class AuthorPostCount(
++        val authorId: Long,
++        val authorName: String,
++        val postCount: Int
++    )
++
++    data class AuthorPost(
++        val remotePostId: Long,
++        val title: String,
++        val dateIso8601: String,
++        val url: String
++    )
++
++    sealed class AuthorStatsResult {
++        data class Success(val authors: List<AuthorPostCount>) : AuthorStatsResult()
++        object Error : AuthorStatsResult()
++    }
++
++    sealed class AuthorPostsResult {
++        data class Success(val posts: List<AuthorPost>) : AuthorPostsResult()
++        object Error : AuthorPostsResult()
++    }
++
++    /**
++     * Returns today's per-author published-post counts for [site], sorted by count
++     * (highest first). Authors with zero posts today are left out.
++     */
++    suspend fun getTodayAuthorStats(site: SiteModel): AuthorStatsResult {
++        val zoneId = siteZoneId(site)
++        val today = LocalDate.now(zoneId)
++        val (after, before) = dayBoundsIso8601(today, zoneId)
++        return when (val usersResult = fetchSiteAuthors(site)) {
++            is UsersResult.Success -> {
++                val counts = coroutineScope {
++                    usersResult.users.map { user ->
++                        async { user to fetchPostCount(site, user.id, after, before) }
++                    }.awaitAll()
++                }
++                val hadFailures = counts.any { it.second == null }
++                val authors = counts.mapNotNull { (user, count) ->
++                    count?.takeIf { it > 0 }?.let {
++                        AuthorPostCount(user.id, user.displayName, it)
++                    }
++                }.sortedWith(
++                    compareByDescending<AuthorPostCount> { it.postCount }.thenBy { it.authorName }
++                )
++                if (authors.isEmpty() && hadFailures) {
++                    AuthorStatsResult.Error
++                } else {
++                    AuthorStatsResult.Success(authors)
++                }
++            }
++            is UsersResult.Error -> AuthorStatsResult.Error
++        }
++    }
++
++    /**
++     * Returns the published posts of [authorId] on [date] (in the site's timezone),
++     * newest first. At most [POSTS_PAGE_SIZE] posts are returned.
++     */
++    suspend fun getAuthorPosts(site: SiteModel, authorId: Long, date: LocalDate): AuthorPostsResult {
++        val zoneId = siteZoneId(site)
++        val (after, before) = dayBoundsIso8601(date, zoneId)
++        val params = mapOf(
++            "author" to authorId.toString(),
++            "after" to after,
++            "before" to before,
++            "status" to "publish",
++            "number" to POSTS_PAGE_SIZE.toString(),
++            "order_by" to "date",
++            "order" to "DESC"
++        )
++        return when (val response = wpComNetwork.executeGetGsonRequest(
++            url = postsUrl(site),
++            clazz = PostsResponse::class.java,
++            params = params
++        )) {
++            is Response.Success -> AuthorPostsResult.Success(
++                response.data.posts.map {
++                    AuthorPost(
++                        remotePostId = it.id,
++                        title = decodeHtml(it.title),
++                        dateIso8601 = it.date,
++                        url = it.url
++                    )
++                }
++            )
++            is Response.Error -> AuthorPostsResult.Error
++        }
++    }
++
++    private suspend fun fetchSiteAuthors(site: SiteModel): UsersResult {
++        val params = mapOf(
++            "authors_only" to "true",
++            "number" to MAX_AUTHORS.toString()
++        )
++        return when (val response = wpComNetwork.executeGetGsonRequest(
++            url = usersUrl(site),
++            clazz = UsersResponse::class.java,
++            params = params
++        )) {
++            is Response.Success -> UsersResult.Success(response.data.users)
++            is Response.Error -> UsersResult.Error
++        }
++    }
++
++    /**
++     * Exact count of published posts by [authorId] between [after] and [before]
++     * (ISO 8601 datetimes), read from the `found` field of the list response.
++     * Returns null on failure.
++     */
++    private suspend fun fetchPostCount(
++        site: SiteModel,
++        authorId: Long,
++        after: String,
++        before: String
++    ): Int? {
++        val params = mapOf(
++            "author" to authorId.toString(),
++            "after" to after,
++            "before" to before,
++            "status" to "publish",
++            "number" to "1"
++        )
++        return when (val response = wpComNetwork.executeGetGsonRequest(
++            url = postsUrl(site),
++            clazz = PostsResponse::class.java,
++            params = params
++        )) {
++            is Response.Success -> response.data.found
++            is Response.Error -> null
++        }
++    }
++
++    private fun postsUrl(site: SiteModel) =
++        "$WPCOM_API_BASE/sites/${site.siteId}/posts"
++
++    private fun usersUrl(site: SiteModel) =
++        "$WPCOM_API_BASE/sites/${site.siteId}/users"
++
++    private sealed class UsersResult {
++        data class Success(val users: List<SiteUser>) : UsersResult()
++        object Error : UsersResult()
++    }
++
++    private data class UsersResponse(
++        @SerializedName("found") val found: Int = 0,
++        @SerializedName("users") val users: List<SiteUser> = emptyList()
++    )
++
++    private data class SiteUser(
++        @SerializedName("ID") val id: Long = 0,
++        @SerializedName("login") val login: String = "",
++        @SerializedName("name") val name: String = ""
++    ) {
++        // The users endpoint returns the display name in "name"; fall back to the login.
++        val displayName: String get() = name.ifBlank { login }
++    }
++
++    private data class PostsResponse(
++        @SerializedName("found") val found: Int = 0,
++        @SerializedName("posts") val posts: List<SitePostResponse> = emptyList()
++    )
++
++    private data class SitePostResponse(
++        @SerializedName("ID") val id: Long = 0,
++        @SerializedName("title") val title: String = "",
++        @SerializedName("date") val date: String = "",
++        @SerializedName("URL") val url: String = ""
++    )
++
++    companion object {
++        const val WPCOM_API_BASE = "https://public-api.wordpress.com/rest/v1.1"
++
++        // The users endpoint returns at most 100 users per request; Right News has a handful.
++        const val MAX_AUTHORS = 100
++
++        // The posts endpoint returns at most 100 posts per request.
++        const val POSTS_PAGE_SIZE = 100
++
++        /**
++         * The site's timezone as a [ZoneId]. [SiteModel.timezone] holds the IANA id
++         * (e.g. "Asia/Kolkata") from `timezone_string`, or the GMT offset (e.g. "5.5")
++         * when the string is unavailable. Falls back to the device timezone.
++         */
++        fun siteZoneId(site: SiteModel): ZoneId {
++            val timezone = site.timezone
++            if (!timezone.isNullOrBlank()) {
++                try {
++                    return ZoneId.of(timezone)
++                } catch (e: Exception) {
++                    // Not an IANA id; try a GMT offset such as "5.5" or "-8".
++                }
++                try {
++                    val totalMinutes = (timezone.toDouble() * MINUTES_PER_HOUR).roundToInt()
++                    return ZoneOffset.ofHoursMinutes(
++                        totalMinutes / MINUTES_PER_HOUR,
++                        totalMinutes % MINUTES_PER_HOUR
++                    )
++                } catch (e: NumberFormatException) {
++                    // Fall through to the device timezone.
++                }
++            }
++            return ZoneId.systemDefault()
++        }
++
++        fun todayInSiteZone(site: SiteModel): LocalDate = LocalDate.now(siteZoneId(site))
++
++        /**
++         * ISO 8601 day boundaries for [date] in [zoneId], as an (after, before) pair.
++         * Both bounds are pulled back by one second so a post published exactly at
++         * midnight is still counted for its own day regardless of whether the API
++         * treats `after`/`before` as inclusive or exclusive.
++         */
++        fun dayBoundsIso8601(date: LocalDate, zoneId: ZoneId): Pair<String, String> {
++            val after = date.atStartOfDay(zoneId).minusSeconds(1).toOffsetDateTime()
++            val before = date.plusDays(1).atStartOfDay(zoneId).minusSeconds(1).toOffsetDateTime()
++            return after.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME) to
++                    before.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
++        }
++
++        /** Formats a post's ISO 8601 date as its local time, e.g. "10:30 AM". */
++        fun formatPostTime(dateIso8601: String, zoneId: ZoneId): String {
++            val dateTime = parsePostDate(dateIso8601, zoneId) ?: return ""
++            return dateTime.format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
++        }
++
++        /** Formats a day as e.g. "Fri, 11 Dec 2026". */
++        fun formatDayLabel(date: LocalDate): String {
++            return date.format(DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.getDefault()))
++        }
++
++        /** Epoch millis (UTC) for [date] at midnight in [zoneId], for the date picker. */
++        fun dateToPickerMillis(date: LocalDate, zoneId: ZoneId): Long {
++            return date.atStartOfDay(zoneId).toInstant().toEpochMilli()
++        }
++
++        /** Converts date-picker epoch millis (UTC) back to a date in [zoneId]. */
++        fun pickerMillisToDate(millis: Long, zoneId: ZoneId): LocalDate {
++            return java.time.Instant.ofEpochMilli(millis).atZone(zoneId).toLocalDate()
++        }
++
++        private fun parsePostDate(dateIso8601: String, zoneId: ZoneId): OffsetDateTime? {
++            if (dateIso8601.isBlank()) return null
++            try {
++                return OffsetDateTime.parse(dateIso8601, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
++            } catch (e: Exception) {
++                // Fall through: the API sometimes returns a date without an offset.
++            }
++            return try {
++                LocalDateTime.parse(dateIso8601, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
++                    .atZone(zoneId).toOffsetDateTime()
++            } catch (e: Exception) {
++                null
++            }
++        }
++
++        private fun decodeHtml(text: String): String {
++            return try {
++                HtmlCompat.fromHtml(text, HtmlCompat.FROM_HTML_MODE_LEGACY).toString().trim()
++            } catch (e: Exception) {
++                text
++            }
++        }
++
++        private const val MINUTES_PER_HOUR = 60
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsViewModelSlice.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsViewModelSlice.kt
+new file mode 100644
+index 0000000..7b666b7
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsViewModelSlice.kt
+@@ -0,0 +1,109 @@
++package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
++
++import androidx.lifecycle.LiveData
++import androidx.lifecycle.MutableLiveData
++import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.launch
++import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.R
++import org.wordpress.android.modules.BG_THREAD
++import org.wordpress.android.ui.mysite.MySiteCardAndItem
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.AuthorRow
++import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.AuthorStatsState
++import org.wordpress.android.ui.mysite.SelectedSiteRepository
++import org.wordpress.android.ui.mysite.SiteNavigationAction
++import org.wordpress.android.ui.mysite.cards.dashboard.CardsTracker
++import org.wordpress.android.ui.utils.ListItemInteraction
++import org.wordpress.android.ui.utils.UiString.UiStringRes
++import org.wordpress.android.ui.utils.UiString.UiStringText
++import org.wordpress.android.viewmodel.Event
++import javax.inject.Inject
++import javax.inject.Named
++
++/**
++ * Builds the "Author Stats" dashboard card: today's published-post count per author.
++ * The card is rebuilt (and the counts re-fetched) every time the dashboard is built,
++ * i.e. whenever the My Site tab is shown or pulled to refresh.
++ */
++class AuthorStatsViewModelSlice @Inject constructor(
++    @param:Named(BG_THREAD) private val bgDispatcher: CoroutineDispatcher,
++    private val authorStatsRepository: AuthorStatsRepository,
++    private val selectedSiteRepository: SelectedSiteRepository,
++    private val cardsTracker: CardsTracker
++) {
++    private lateinit var scope: CoroutineScope
++
++    private var fetchJob: Job? = null
++
++    private val _uiModel = MutableLiveData<MySiteCardAndItem.Card.AuthorStatsCard?>()
++    val uiModel = _uiModel as LiveData<MySiteCardAndItem.Card.AuthorStatsCard?>
++
++    private val _onNavigation = MutableLiveData<Event<SiteNavigationAction>>()
++    val onNavigation = _onNavigation
++
++    fun initialize(scope: CoroutineScope) {
++        this.scope = scope
++    }
++
++    fun buildCard(site: SiteModel) {
++        fetchJob?.cancel()
++        _uiModel.postValue(createCard(AuthorStatsState.Loading))
++        fetchJob = scope.launch(bgDispatcher) {
++            val result = authorStatsRepository.getTodayAuthorStats(site)
++            val state = when (result) {
++                is AuthorStatsRepository.AuthorStatsResult.Success -> {
++                    if (result.authors.isEmpty()) {
++                        AuthorStatsState.Empty
++                    } else {
++                        AuthorStatsState.Data(
++                            result.authors.map { author ->
++                                AuthorRow(
++                                    authorId = author.authorId,
++                                    authorName = UiStringText(author.authorName),
++                                    postCount = author.postCount,
++                                    onClick = ListItemInteraction.create(
++                                        AuthorClick(author.authorId, author.authorName),
++                                        this@AuthorStatsViewModelSlice::onAuthorRowClick
++                                    )
++                                )
++                            }
++                        )
++                    }
++                }
++                is AuthorStatsRepository.AuthorStatsResult.Error -> AuthorStatsState.Error
++            }
++            _uiModel.postValue(createCard(state))
++        }
++    }
++
++    private fun createCard(state: AuthorStatsState) = AuthorStatsCard(
++        title = UiStringRes(R.string.author_stats_card_title),
++        state = state,
++        onRetryClick = ListItemInteraction.create(this::onRetryClick)
++    )
++
++    private fun onAuthorRowClick(click: AuthorClick) {
++        val site = selectedSiteRepository.getSelectedSite() ?: return
++        cardsTracker.trackCardItemClicked(
++            CardsTracker.Type.AUTHOR_STATS.label,
++            CardsTracker.AuthorStatsSubtype.AUTHOR_ROW.label
++        )
++        _onNavigation.value = Event(
++            SiteNavigationAction.OpenAuthorPosts(site, click.authorId, click.authorName)
++        )
++    }
++
++    private data class AuthorClick(val authorId: Long, val authorName: String)
++
++    private fun onRetryClick() {
++        selectedSiteRepository.getSelectedSite()?.let { buildCard(it) }
++    }
++
++    fun clearValue() {
++        fetchJob?.cancel()
++        _uiModel.postValue(null)
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/nocards/NoCardsMessageViewModelSlice.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/nocards/NoCardsMessageViewModelSlice.kt
+index 6fe9d20..57494ed 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/nocards/NoCardsMessageViewModelSlice.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/nocards/NoCardsMessageViewModelSlice.kt
+@@ -63,6 +63,7 @@ class NoCardsMessageViewModelSlice @Inject constructor(
+             MySiteCardAndItem.Type.ERROR_CARD,
+             MySiteCardAndItem.Type.TODAYS_STATS_CARD_ERROR,
+             MySiteCardAndItem.Type.TODAYS_STATS_CARD,
++            MySiteCardAndItem.Type.AUTHOR_STATS_CARD,
+             MySiteCardAndItem.Type.POST_CARD_ERROR,
+             MySiteCardAndItem.Type.POST_CARD_WITH_POST_ITEMS,
+             MySiteCardAndItem.Type.BLOGGING_PROMPT_CARD,
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt
 new file mode 100644
-index 0000000..6b768c7
+index 0000000..6ccf9b5
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,73 @@
 +package org.wordpress.android.ui.posts
 +
 +import org.wordpress.android.fluxc.model.PostModel
 +import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.ui.prefs.DeshRajPrefs
 +import org.wordpress.android.util.AppLog
 +import javax.inject.Inject
 +
@@ -70,14 +1507,29 @@ index 0000000..6b768c7
 + * Called from StorePostViewModel whenever the editor content is saved, so
 + * the pre-publish sheet already shows the filled slug, tags and categories.
 + * The meta block itself is removed from the content before it is stored.
++ * When the "Desh Raj Meta" toggle is OFF, the block is still removed
++ * from the content, but nothing is applied to the post fields.
 + */
 +class ApplyPostMetaUseCase @Inject constructor(
 +    private val postMetaParser: PostMetaParser,
-+    private val getCategoriesUseCase: GetCategoriesUseCase
++    private val getCategoriesUseCase: GetCategoriesUseCase,
++    private val deshRajPrefs: DeshRajPrefs
 +) {
 +    fun apply(postModel: PostModel, site: SiteModel?): List<String> {
-+        val parsed = postMetaParser.parse(postModel.content)
++        val parsed = postMetaParser.parse(
++            postModel.content,
++            stripEmptyParagraphs = deshRajPrefs.isEmptyParagraphFixEnabled()
++        )
 +        val meta = parsed.meta
++        // Toggle OFF: remove the block from the content, but do not apply
++        // the slug, tags or categories — and never leak the block into a
++        // published post.
++        if (!deshRajPrefs.isDeshRajMetaEnabled()) {
++            if (parsed.cleanedContent != postModel.content) {
++                postModel.setContent(parsed.cleanedContent)
++            }
++            return parsed.warnings
++        }
 +        if (meta.slug == null && meta.tags.isEmpty() && meta.categories.isEmpty()) {
 +            return parsed.warnings
 +        }
@@ -117,10 +1569,10 @@ index 0000000..6b768c7
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 new file mode 100644
-index 0000000..8b724cd
+index 0000000..b180206
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,252 @@
 +package org.wordpress.android.ui.posts
 +
 +import android.Manifest
@@ -135,6 +1587,8 @@ index 0000000..8b724cd
 +import org.wordpress.android.fluxc.model.PostModel
 +import org.wordpress.android.fluxc.model.SiteModel
 +import org.wordpress.android.ui.posts.FeaturedImageHelper.EnqueueFeaturedImageResult
++import org.wordpress.android.ui.prefs.DeshRajPrefs
++import org.wordpress.android.ui.prefs.DeshRajPrefs.AutoFeaturedImageMode
 +import org.wordpress.android.ui.uploads.UploadServiceFacade
 +import org.wordpress.android.util.AppLog
 +import javax.inject.Inject
@@ -149,6 +1603,21 @@ index 0000000..8b724cd
 + * queued as the featured image. No match means nothing happens: Desh
 + * picks the photo himself in that case.
 + *
++ * Old-to-new mode (the "Desh Raj Modification" toggle): the photo is
++ * picked by loose keyword matching against the news, oldest first. The
++ * photo filename words are checked against the post title, slug, tags
++ * and category names (case-insensitive, same word normalisation as the
++ * slug matcher): the oldest UNUSED photo sharing ANY meaningful word
++ * with the news wins — e.g. "Shimla Snowfall" matches a post titled
++ * "Shimla me barfbari". Only meaningful words count (3+ letters and
++ * not a filler word like "me", "ki", "aur"), so filler words cannot
++ * cause a false match. If no unused photo matches, nothing happens
++ * and Desh picks the photo himself.
++ * Used photos are tracked by MediaStore ID, not filename: deleting a
++ * used photo is harmless (it is simply not found any more), a photo
++ * re-downloaded under the same name gets a new ID and can be used, and
++ * removing a featured image from a post does not free that photo.
++ *
 + * The upload itself goes through FeaturedImageHelper: the media is marked
 + * locally as featured, and UploadService attaches it to the post when the
 + * upload completes and the post is next uploaded — the same flow as
@@ -157,9 +1626,12 @@ index 0000000..8b724cd
 +class AutoFeaturedImageUseCase @Inject constructor(
 +    @ApplicationContext private val appContext: Context,
 +    private val featuredImageHelper: FeaturedImageHelper,
-+    private val uploadServiceFacade: UploadServiceFacade
++    private val uploadServiceFacade: UploadServiceFacade,
++    private val deshRajPrefs: DeshRajPrefs,
++    private val getCategoriesUseCase: GetCategoriesUseCase
 +) {
 +    private data class PhotoCandidate(
++        val id: Long,
 +        val uri: Uri,
 +        val displayName: String,
 +        val mimeType: String?
@@ -168,8 +1640,7 @@ index 0000000..8b724cd
 +    fun maybeQueueAutoFeaturedImage(postModel: PostModel, site: SiteModel?): Boolean {
 +        if (site == null || postModel.isPage) return false
 +        if (postModel.hasFeaturedImage()) return false
-+        val slug = postModel.slug
-+        if (slug.isNullOrBlank()) return false
++        if (!deshRajPrefs.isAutoFeaturedImageEnabled()) return false
 +        if (!hasMediaPermission()) {
 +            AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: no media permission, skipping")
 +            return false
@@ -177,18 +1648,30 @@ index 0000000..8b724cd
 +        if (uploadServiceFacade.getPendingOrInProgressFeaturedImageUploadForPost(postModel) != null) {
 +            return false
 +        }
-+        val photo = findMatchingPhoto(slug) ?: return false
++        // Old-to-new mode matches the photo against the news (title,
++        // slug, tags, category) instead of needing a slug-named photo.
++        val mode = deshRajPrefs.getAutoFeaturedImageMode()
++        val photo = if (mode == AutoFeaturedImageMode.OLD_TO_NEW) {
++            findOldestMatchingUnusedPhoto(postModel, site)
++        } else {
++            val slug = postModel.slug
++            if (slug.isNullOrBlank()) return false
++            findMatchingPhoto(slug)
++        } ?: return false
 +        val result = featuredImageHelper.queueFeaturedImageForUpload(
 +            postModel.id, site, photo.uri, photo.mimeType
 +        )
 +        if (result == EnqueueFeaturedImageResult.SUCCESS) {
++            if (mode == AutoFeaturedImageMode.OLD_TO_NEW) {
++                deshRajPrefs.markPhotoUsed(photo.id)
++            }
 +            AppLog.d(
 +                AppLog.T.MEDIA,
-+                "AutoFeaturedImage: queued ${photo.displayName} as featured image for slug $slug"
++                "AutoFeaturedImage: queued ${photo.displayName} as featured image"
 +            )
 +            return true
 +        }
-+        AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: queue failed ($result) for slug $slug")
++        AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: queue failed ($result)")
 +        return false
 +    }
 +
@@ -205,6 +1688,82 @@ index 0000000..8b724cd
 +    private fun findMatchingPhoto(slug: String): PhotoCandidate? {
 +        val expectedWords = wordsOf(slug)
 +        if (expectedWords.isEmpty()) return null
++        return listDownloadsPhotos("${MediaStore.Images.Media.DATE_ADDED} DESC")
++            .firstOrNull { wordsOf(stripExtension(it.displayName)) == expectedWords }
++    }
++
++    // Old-to-new mode: the oldest Downloads photo that has not been used
++    // yet AND whose filename matches this news. A photo matches when ANY
++    // meaningful word of its filename appears in the news words (title,
++    // slug, tags, category names) — loose keyword matching, NOT the
++    // full word-list equality of slug-name mode. No match means nothing
++    // is picked: Desh chooses the photo himself, like in slug-name mode.
++    // Used IDs come from DeshRajPrefs; a photo deleted from Downloads
++    // simply is not in the query results any more.
++    private fun findOldestMatchingUnusedPhoto(postModel: PostModel, site: SiteModel?): PhotoCandidate? {
++        val newsWords = newsWords(postModel, site)
++        if (newsWords.isEmpty()) return null
++        val usedIds = deshRajPrefs.getUsedPhotoIds()
++        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} ASC, ${MediaStore.Images.Media._ID} ASC"
++        return listDownloadsPhotos(sortOrder).firstOrNull { photo ->
++            photo.id !in usedIds && photoWordsMatch(photo.displayName, newsWords)
++        }
++    }
++
++    // Loose match: any meaningful filename word overlapping the news
++    // words is enough (e.g. "Shimla Snowfall" matches a "Shimla me
++    // barfbari" post via "shimla"). Filler words never match, because
++    // both sides are filtered through meaningfulWords() first.
++    private fun photoWordsMatch(displayName: String, newsWords: Set<String>): Boolean {
++        val photoWords = meaningfulWords(stripExtension(displayName))
++        return photoWords.any { it in newsWords }
++    }
++
++    // Meaningful words only: 3+ letters and not a filler word. This
++    // keeps Hindi fillers ("me", "ki", "ka", "aur", "hai" ...) and
++    // English ones ("the", "and", "for" ...) from causing false
++    // matches on either side.
++    private fun meaningfulWords(text: String): List<String> =
++        wordsOf(text).filter { it.length >= MIN_MEANINGFUL_WORD_LENGTH && it !in STOP_WORDS }
++
++    // Words of the news: title + slug + tags + category names, all
++    // normalised the same way as photo filenames (lowercase, split on
++    // anything that is not a letter or digit) and filtered to
++    // meaningful words.
++    private fun newsWords(postModel: PostModel, site: SiteModel?): Set<String> {
++        val words = mutableSetOf<String>()
++        words += meaningfulWords(postModel.title ?: "")
++        postModel.slug?.let { words += meaningfulWords(it) }
++        postModel.getTagNameList()?.forEach { words += meaningfulWords(it) }
++        if (site != null) {
++            val categoryIds = postModel.getCategoryIdList()
++            if (!categoryIds.isNullOrEmpty()) {
++                val siteCategories = getCategoriesUseCase.getCategoriesForSite(site)
++                for (category in siteCategories) {
++                    if (category.remoteTermId in categoryIds) {
++                        words += meaningfulWords(category.name)
++                    }
++                }
++            }
++        }
++        return words
++    }
++
++    companion object {
++        private const val MIN_MEANINGFUL_WORD_LENGTH = 3
++
++        // Filler words that must never match a photo to a news item.
++        private val STOP_WORDS = setOf(
++            "aur", "hai", "tha", "thi", "the", "and", "for", "with",
++            "par", "per", "bhi", "kya", "jab", "tab", "yeh", "woh",
++            "hoga", "hogi", "raha", "rahi", "rahe", "gaya", "gayi",
++            "gaye", "hua", "hui", "hue", "kar", "kiya", "kiye",
++            "iska", "uska", "apna", "apne", "hain"
++        )
++    }
++
++    // All images in the Download folder, in the given order.
++    private fun listDownloadsPhotos(sortOrder: String): List<PhotoCandidate> {
 +        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 +        val projection = arrayOf(
 +            MediaStore.Images.Media._ID,
@@ -223,7 +1782,7 @@ index 0000000..8b724cd
 +            selection = "${MediaStore.Images.Media.DATA} LIKE ?"
 +            selectionArgs = arrayOf("%/Download/%")
 +        }
-+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
++        val photos = mutableListOf<PhotoCandidate>()
 +        try {
 +            appContext.contentResolver.query(
 +                collection, projection, selection, selectionArgs, sortOrder
@@ -233,21 +1792,21 @@ index 0000000..8b724cd
 +                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
 +                while (cursor.moveToNext()) {
 +                    val displayName = cursor.getString(nameCol) ?: continue
-+                    if (wordsOf(stripExtension(displayName)) == expectedWords) {
-+                        val id = cursor.getLong(idCol)
-+                        return PhotoCandidate(
-+                            uri = ContentUris.withAppendedId(collection, id),
++                    photos.add(
++                        PhotoCandidate(
++                            id = cursor.getLong(idCol),
++                            uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
 +                            displayName = displayName,
 +                            mimeType = cursor.getString(mimeCol)
 +                        )
-+                    }
++                    )
 +                }
 +            }
 +        } catch (e: Exception) {
 +            AppLog.e(AppLog.T.MEDIA, "AutoFeaturedImage: Downloads query failed", e)
-+            return null
++            return emptyList()
 +        }
-+        return null
++        return photos
 +    }
 +
 +    private fun stripExtension(displayName: String): String {
@@ -266,19 +1825,86 @@ index 0000000..8b724cd
 +            .filter { it.isNotEmpty() }
 +    }
 +}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
+index 89d9b5f..cc4f7d6 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
+@@ -189,6 +189,7 @@ import org.wordpress.android.ui.posts.services.AztecVideoLoader
+ import org.wordpress.android.ui.posts.sharemessage.EditJetpackSocialShareMessageActivity
+ import org.wordpress.android.ui.posts.sharemessage.EditJetpackSocialShareMessageActivity.Companion.createIntent
+ import org.wordpress.android.ui.prefs.AppPrefs
++import org.wordpress.android.ui.prefs.DeshRajPrefs
+ import org.wordpress.android.ui.prefs.SiteSettingsInterface
+ import org.wordpress.android.ui.prefs.SiteSettingsInterface.SiteSettingsListener
+ import org.wordpress.android.ui.prefs.experimentalfeatures.ExperimentalFeatures
+@@ -1494,7 +1495,8 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
+                 isUsingWpComRestApi = siteModel.isUsingWpComRestApi,
+                 secondaryActionVisible = secondaryAction.isVisible,
+                 secondaryActionText = secondaryActionText,
+-                primaryActionText = primaryActionText
++                primaryActionText = primaryActionText,
++                isPostSettingsButtonEnabled = deshRajPrefs.isPostSettingsButtonEnabled()
+             )
+         )
+ 
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java
+index 777a82e..8f0c65b 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java
+@@ -647,7 +647,7 @@ public class EditPostSettingsFragment extends Fragment {
+         }
+         PostSettingsInputDialogFragment dialog = PostSettingsInputDialogFragment.newInstance(
+                 getEditPostRepository().getSlug(), getString(R.string.post_settings_slug),
+-                getString(R.string.post_settings_slug_dialog_hint), true, false);
++                getString(R.string.post_settings_slug_dialog_hint), true, false, true);
+         dialog.setPostSettingsInputDialogListener(
+                 new PostSettingsInputDialogFragment.PostSettingsInputDialogListener() {
+                     @Override
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/GutenbergKitActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/GutenbergKitActivity.kt
+index 1ebf3fb..ff2addf 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/GutenbergKitActivity.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/GutenbergKitActivity.kt
+@@ -171,6 +171,7 @@ import org.wordpress.android.ui.posts.reactnative.ReactNativeRequestHandler
+ import org.wordpress.android.ui.posts.sharemessage.EditJetpackSocialShareMessageActivity
+ import org.wordpress.android.ui.posts.sharemessage.EditJetpackSocialShareMessageActivity.Companion.createIntent
+ import org.wordpress.android.ui.prefs.AppPrefs
++import org.wordpress.android.ui.prefs.DeshRajPrefs
+ import org.wordpress.android.ui.prefs.SiteSettingsInterface
+ import org.wordpress.android.ui.prefs.SiteSettingsInterface.SiteSettingsListener
+ import org.wordpress.android.ui.reader.utils.ReaderUtilsWrapper
+@@ -299,6 +300,8 @@ class GutenbergKitActivity : BaseAppCompatActivity(), EditorImageSettingsListene
+ 
+     @Inject lateinit var dispatcher: Dispatcher
+ 
++    @Inject lateinit var deshRajPrefs: DeshRajPrefs
++
+     @Inject lateinit var userAgent: UserAgent
+ 
+     @Inject lateinit var accountStore: AccountStore
+@@ -1455,7 +1458,8 @@ class GutenbergKitActivity : BaseAppCompatActivity(), EditorImageSettingsListene
+                 secondaryActionVisible = secondaryAction.isVisible,
+                 secondaryActionText = secondaryActionText,
+                 primaryActionText = primaryActionText,
+-                isModalDialogOpen = isModalDialogOpen
++                isModalDialogOpen = isModalDialogOpen,
++                isPostSettingsButtonEnabled = deshRajPrefs.isPostSettingsButtonEnabled()
+             ),
+             checkModalForUndoRedo = true,
+             disablePrimaryWhenModal = true
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt
 new file mode 100644
-index 0000000..e773ca0
+index 0000000..b88e97b
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/PostMetaParser.kt
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,209 @@
 +package org.wordpress.android.ui.posts
 +
 +/**
 + * Right News auto-meta for Jetpack 26.7 (wordpress-mobile/WordPress-Android).
-+ * Supports BOTH formats, either at the start of the article:
++ * The marker line is "Desh Raj Meta" (case-insensitive); the old "META"
++ * marker no longer works. Supports these formats:
 + * 1) HTML comment (invisible to readers even if not stripped):
-+ *    <!-- meta
++ *    <!-- Desh Raj Meta
 + *    slug: delhi-vehicle-scrapping-policy-incentive
 + *    tags: Delhi, Vehicle Scrapping, Pollution
 + *    categories: Delhi, National
@@ -290,7 +1916,7 @@ index 0000000..e773ca0
 + *    categories: Delhi, National
 + *    ---
 + * 3) Markdown comment (single line, invisible in rendered Markdown):
-+ *    [//]: # (meta slug: delhi-test tags: Delhi, Test categories: Delhi)
++ *    [//]: # (Desh Raj Meta slug: delhi-test tags: Delhi, Test categories: Delhi)
 + * Also handles the Gutenberg paragraph form of front-matter, where the
 + * lines above arrive as <p>---</p><p>slug: ...</p> blocks.
 + * The parser returns the cleaned content with the meta block removed,
@@ -308,7 +1934,7 @@ index 0000000..e773ca0
 +
 +class PostMetaParser @javax.inject.Inject constructor() {
 +    private val htmlComment = Regex(
-+        "<!--\\s*meta\\s*(.*?)-->",
++        "<!--\\s*desh\\s+raj\\s+meta\\s*(.*?)-->",
 +        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
 +    )
 +    private val rawFrontmatter = Regex(
@@ -326,29 +1952,29 @@ index 0000000..e773ca0
 +        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
 +    )
 +    private val markdownComment = Regex(
-+        "\\[//\\]:\\s*#\\s*\\(\\s*meta\\s*(.*?)\\)",
++        "\\[//\\]:\\s*#\\s*\\(\\s*desh\\s+raj\\s+meta\\s*(.*?)\\)",
 +        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
 +    )
 +    // Gutenberg escapes "<!--" to "&lt;!--" when the comment is pasted into
 +    // a paragraph block, so the raw "<!--" form never reaches the parser.
 +    // Lines may be <br>-separated in one paragraph or split across <p> blocks.
 +    private val escapedHtmlComment = Regex(
-+        "&lt;!--\\s*meta\\s*(.*?)--&gt;",
++        "&lt;!--\\s*desh\\s+raj\\s+meta\\s*(.*?)--&gt;",
 +        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
 +    )
 +    // RECOMMENDED one-shot paste form: plain text, no HTML, no Markdown.
 +    // Gutenberg's paste handler strips HTML comments when the paste
 +    // contains HTML, and eats "[//]: # (...)" as a Markdown link
 +    // definition, so both of those forms vanish on a one-shot paste.
-+    // A plain "META" block survives as paragraph text.
++    // A plain "Desh Raj Meta" block survives as paragraph text.
 +    // Readable multi-line form (one field per line, so slug/tags/
 +    // categories are easy to tell apart), in one paragraph with <br>,
 +    // across <p> blocks, or as raw lines. The single-line form
-+    // ("META slug: ... tags: ... categories: ...") works too.
++    // ("Desh Raj Meta slug: ... tags: ... categories: ...") works too.
 +    // The field part requires a slug/tags/categories line, so ordinary
 +    // article text can never match.
 +    private val plainMetaBlock = Regex(
-+        "META\\s*" +
++        "desh\\s+raj\\s+meta\\s*" +
 +            "(?:(?:</p>\\s*<p>|<br\\s*/?>|\\r?\\n)\\s*)?" +
 +            "(" +
 +            "(?:slug|tags?|categor(?:y|ies))\\s*:[^<\\n]*" +
@@ -365,29 +1991,32 @@ index 0000000..e773ca0
 +        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
 +    )
 +
-+    fun parse(content: String): ParsedPostMeta {
++    // stripEmptyParagraphs: when false (the "Empty paragraph fix"
++    // toggle is OFF), the empty paragraph block left behind after the
++    // meta block is removed is kept, restoring the old behaviour.
++    fun parse(content: String, stripEmptyParagraphs: Boolean = true): ParsedPostMeta {
 +        htmlComment.find(content)?.let { match ->
-+            return buildFromRaw(match.groupValues[1], content.replace(htmlComment, "").trim())
++            return buildFromRaw(match.groupValues[1], content.replace(htmlComment, "").trim(), stripEmptyParagraphs)
 +        }
 +        markdownComment.find(content)?.let { match ->
-+            return buildFromRaw(match.groupValues[1], content.replace(markdownComment, "").trim())
++            return buildFromRaw(match.groupValues[1], content.replace(markdownComment, "").trim(), stripEmptyParagraphs)
 +        }
 +        escapedHtmlComment.find(content)?.let { match ->
 +            // Strip <br> / </p><p> separators, otherwise fields join together.
 +            val rawText = match.groupValues[1]
 +                .replace(Regex("<[^>]+>"), "\n")
 +                .replace("&amp;", "&")
-+            return buildFromRaw(rawText, content.replace(escapedHtmlComment, "").trim())
++            return buildFromRaw(rawText, content.replace(escapedHtmlComment, "").trim(), stripEmptyParagraphs)
 +        }
 +        plainMetaBlock.find(content)?.let { match ->
 +            // Strip <br> / </p><p> separators, otherwise fields join together.
 +            val rawText = match.groupValues[1]
 +                .replace(Regex("<[^>]+>"), "\n")
 +                .replace("&amp;", "&")
-+            return buildFromRaw(rawText, content.replace(plainMetaBlock, "").trim())
++            return buildFromRaw(rawText, content.replace(plainMetaBlock, "").trim(), stripEmptyParagraphs)
 +        }
 +        rawFrontmatter.find(content)?.let { match ->
-+            return buildFromRaw(match.groupValues[1], content.replace(rawFrontmatter, "").trim())
++            return buildFromRaw(match.groupValues[1], content.replace(rawFrontmatter, "").trim(), stripEmptyParagraphs)
 +        }
 +        gutenbergFrontmatter.find(content)?.let { match ->
 +            // Replace each tag with a newline, otherwise "</p><p>" joins two
@@ -395,12 +2024,12 @@ index 0000000..e773ca0
 +            val rawText = match.groupValues[1]
 +                .replace(Regex("<[^>]+>"), "\n")
 +                .replace("&amp;", "&")
-+            return buildFromRaw(rawText, content.replace(gutenbergFrontmatter, "").trim())
++            return buildFromRaw(rawText, content.replace(gutenbergFrontmatter, "").trim(), stripEmptyParagraphs)
 +        }
 +        return ParsedPostMeta(PostMeta(), content)
 +    }
 +
-+    private fun buildFromRaw(raw: String, cleaned: String): ParsedPostMeta {
++    private fun buildFromRaw(raw: String, cleaned: String, stripEmptyParagraphs: Boolean): ParsedPostMeta {
 +        // Removing the meta block can leave an empty "<p></p>" behind (the
 +        // paragraph that held it). In Gutenberg block content the empty
 +        // paragraph is wrapped in <!-- wp:paragraph --> comments — removing
@@ -408,18 +2037,23 @@ index 0000000..e773ca0
 +        // Gutenberg turns that shell back into an empty paragraph block
 +        // ("Start writing..."). Drop the whole empty paragraph block,
 +        // comments included, so the saved post has no blank block left
-+        // at the end or start.
-+        val cleanedContent = cleaned
-+            .replace(
-+                Regex(
-+                    "<!--\\s*wp:paragraph\\b[^>]*-->\\s*" +
-+                        "(?:<p>(?:\\s|<br\\s*/?>|&nbsp;)*</p>\\s*)?" +
-+                        "<!--\\s*/wp:paragraph\\s*-->"
-+                ),
-+                ""
-+            )
-+            .replace(Regex("<p>(?:\\s|<br\\s*/?>|&nbsp;)*</p>"), "")
-+            .trim()
++        // at the end or start. Skipped when the empty-paragraph fix
++        // toggle is OFF.
++        val cleanedContent = if (stripEmptyParagraphs) {
++            cleaned
++                .replace(
++                    Regex(
++                        "<!--\\s*wp:paragraph\\b[^>]*-->\\s*" +
++                            "(?:<p>(?:\\s|<br\\s*/?>|&nbsp;)*</p>\\s*)?" +
++                            "<!--\\s*/wp:paragraph\\s*-->"
++                    ),
++                    ""
++                )
++                .replace(Regex("<p>(?:\\s|<br\\s*/?>|&nbsp;)*</p>"), "")
++                .trim()
++        } else {
++            cleaned.trim()
++        }
 +        var slug: String? = null
 +        val tags = mutableListOf<String>()
 +        val categories = mutableListOf<String>()
@@ -472,11 +2106,170 @@ index 0000000..e773ca0
 +    private fun splitList(value: String): List<String> =
 +        value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 +}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/PostSettingsInputDialogFragment.java b/WordPress/src/main/java/org/wordpress/android/ui/posts/PostSettingsInputDialogFragment.java
+index 63d5fa8..8b4a0a0 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/PostSettingsInputDialogFragment.java
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/PostSettingsInputDialogFragment.java
+@@ -8,6 +8,7 @@ import android.text.InputType;
+ import android.text.TextUtils;
+ import android.text.TextWatcher;
+ import android.view.LayoutInflater;
++import android.widget.Button;
+ 
+ import androidx.annotation.Nullable;
+ import androidx.appcompat.app.AlertDialog;
+@@ -15,6 +16,7 @@ import androidx.appcompat.view.ContextThemeWrapper;
+ import androidx.fragment.app.DialogFragment;
+ 
+ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
++import com.google.android.material.textfield.TextInputLayout;
+ 
+ import org.wordpress.android.R;
+ import org.wordpress.android.databinding.PostSettingsInputDialogBinding;
+@@ -32,12 +34,14 @@ public class PostSettingsInputDialogFragment extends DialogFragment implements T
+     private static final String HINT_TAG = "hint";
+     private static final String DISABLE_EMPTY_INPUT_TAG = "disable_empty_input";
+     private static final String MULTILINE_INPUT_TAG = "is_multiline_input";
++    private static final String LIVE_APPLY_TAG = "live_apply_input";
+ 
+     private String mCurrentInput;
+     private String mTitle;
+     private String mHint;
+     private boolean mDisableEmptyInput;
+     private boolean mIsMultilineInput;
++    private boolean mLiveApply;
+     private PostSettingsInputDialogListener mListener;
+     private AlertDialog mDialog;
+ 
+@@ -50,12 +54,14 @@ public class PostSettingsInputDialogFragment extends DialogFragment implements T
+             mHint = savedInstanceState.getString(HINT_TAG, "");
+             mDisableEmptyInput = savedInstanceState.getBoolean(DISABLE_EMPTY_INPUT_TAG, false);
+             mIsMultilineInput = savedInstanceState.getBoolean(MULTILINE_INPUT_TAG, false);
++            mLiveApply = savedInstanceState.getBoolean(LIVE_APPLY_TAG, false);
+         } else if (getArguments() != null) {
+             mCurrentInput = getArguments().getString(INPUT_TAG, "");
+             mTitle = getArguments().getString(TITLE_TAG, "");
+             mHint = getArguments().getString(HINT_TAG, "");
+             mDisableEmptyInput = getArguments().getBoolean(DISABLE_EMPTY_INPUT_TAG, false);
+             mIsMultilineInput = getArguments().getBoolean(MULTILINE_INPUT_TAG, false);
++            mLiveApply = getArguments().getBoolean(LIVE_APPLY_TAG, false);
+         }
+     }
+ 
+@@ -67,10 +73,22 @@ public class PostSettingsInputDialogFragment extends DialogFragment implements T
+         outState.putSerializable(HINT_TAG, mHint);
+         outState.putBoolean(DISABLE_EMPTY_INPUT_TAG, mDisableEmptyInput);
+         outState.putBoolean(MULTILINE_INPUT_TAG, mIsMultilineInput);
++        outState.putBoolean(LIVE_APPLY_TAG, mLiveApply);
+     }
+ 
+     public static PostSettingsInputDialogFragment newInstance(String currentText, String title, String hint,
+                                                               boolean disableEmptyInput, boolean isMultiline) {
++        return newInstance(currentText, title, hint, disableEmptyInput, isMultiline, false);
++    }
++
++    /**
++     * Creates the dialog, optionally in live-apply mode: no Cancel/OK buttons, and every text change is
++     * applied immediately via the listener (empty input is allowed, so the clear button can empty the field).
++     * Only the slug dialog uses live-apply mode; excerpt and password keep the buttons.
++     */
++    public static PostSettingsInputDialogFragment newInstance(String currentText, String title, String hint,
++                                                              boolean disableEmptyInput, boolean isMultiline,
++                                                              boolean liveApply) {
+         PostSettingsInputDialogFragment dialogFragment = new PostSettingsInputDialogFragment();
+         Bundle args = new Bundle();
+         args.putString(INPUT_TAG, currentText);
+@@ -78,6 +96,7 @@ public class PostSettingsInputDialogFragment extends DialogFragment implements T
+         args.putString(HINT_TAG, hint);
+         args.putBoolean(DISABLE_EMPTY_INPUT_TAG, disableEmptyInput);
+         args.putBoolean(MULTILINE_INPUT_TAG, isMultiline);
++        args.putBoolean(LIVE_APPLY_TAG, liveApply);
+         dialogFragment.setArguments(args);
+         return dialogFragment;
+     }
+@@ -109,21 +128,29 @@ public class PostSettingsInputDialogFragment extends DialogFragment implements T
+         }
+         binding.postSettingsInputDialogEditText.addTextChangedListener(this);
+ 
++        if (mLiveApply) {
++            // Slug only: a clear (×) button that empties the field in one tap; empty is allowed in
++            // live-apply mode, so clearing lets WordPress auto-generate the slug from the title.
++            binding.postSettingsInputDialogInputLayout.setEndIconMode(TextInputLayout.END_ICON_CLEAR_TEXT);
++        }
++
+         binding.postSettingsInputDialogInputLayout.setHint(mTitle);
+ 
+         binding.postSettingsInputDialogHint.setText(mHint);
+ 
+-        builder.setNegativeButton(R.string.cancel, null);
+-        builder.setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+-            @Override
+-            public void onClick(DialogInterface dialog, int which) {
+-                Editable text = binding.postSettingsInputDialogEditText.getText();
+-                if (mListener != null && text != null) {
+-                    mCurrentInput = text.toString();
+-                    mListener.onInputUpdated(mCurrentInput);
++        if (!mLiveApply) {
++            builder.setNegativeButton(R.string.cancel, null);
++            builder.setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
++                @Override
++                public void onClick(DialogInterface dialog, int which) {
++                    Editable text = binding.postSettingsInputDialogEditText.getText();
++                    if (mListener != null && text != null) {
++                        mCurrentInput = text.toString();
++                        mListener.onInputUpdated(mCurrentInput);
++                    }
+                 }
+-            }
+-        });
++            });
++        }
+ 
+         mDialog = builder.create();
+         return mDialog;
+@@ -146,9 +173,22 @@ public class PostSettingsInputDialogFragment extends DialogFragment implements T
+ 
+     @Override
+     public void afterTextChanged(Editable editable) {
++        if (mLiveApply) {
++            // Live-apply mode (slug only): apply every change immediately; empty input is allowed.
++            mCurrentInput = editable.toString();
++            if (mListener != null) {
++                mListener.onInputUpdated(mCurrentInput);
++            }
++            return;
++        }
+         if (mDialog != null) {
+-            boolean disabled = mDisableEmptyInput && TextUtils.isEmpty(editable);
+-            mDialog.getButton(Dialog.BUTTON_POSITIVE).setEnabled(!disabled);
++            // getButton() returns null when there is no such button (e.g. before the dialog is shown),
++            // so guard it instead of assuming the OK button exists.
++            Button positiveButton = mDialog.getButton(Dialog.BUTTON_POSITIVE);
++            if (positiveButton != null) {
++                boolean disabled = mDisableEmptyInput && TextUtils.isEmpty(editable);
++                positiveButton.setEnabled(!disabled);
++            }
+         }
+     }
+ }
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/EditorMenuHelper.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/EditorMenuHelper.kt
-index db39a7b..ad11566 100644
+index db39a7b..a034c23 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/EditorMenuHelper.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/EditorMenuHelper.kt
-@@ -51,7 +51,6 @@ object EditorMenuHelper {
+@@ -24,7 +24,11 @@ object EditorMenuHelper {
+         val secondaryActionVisible: Boolean,
+         val secondaryActionText: String?,
+         val primaryActionText: String?,
+-        val isModalDialogOpen: Boolean = false
++        val isModalDialogOpen: Boolean = false,
++        // Right News: the "Post Settings button" toggle in Desh Raj
++        // Modification. When OFF, the toolbar button (and the overflow
++        // entry with the same id) is hidden.
++        val isPostSettingsButtonEnabled: Boolean = true
+     )
+ 
+     /**
+@@ -51,7 +55,6 @@ object EditorMenuHelper {
          val previewMenuItem = menu.findItem(R.id.menu_preview_post)
          val viewHtmlModeMenuItem = menu.findItem(R.id.menu_html_mode)
          val historyMenuItem = menu.findItem(R.id.menu_history)
@@ -484,7 +2277,7 @@ index db39a7b..ad11566 100644
  
          if (undoItem != null) {
              val undoEnabled = if (checkModalForUndoRedo) {
-@@ -92,11 +91,18 @@ object EditorMenuHelper {
+@@ -92,11 +95,18 @@ object EditorMenuHelper {
              historyMenuItem.isVisible = showMenuItems && hasHistory
          }
  
@@ -503,11 +2296,33 @@ index db39a7b..ad11566 100644
 +                item.setTitle(
 +                    if (state.isPage) R.string.page_settings else R.string.post_settings
 +                )
-+                item.isVisible = showMenuItems
++                item.isVisible = showMenuItems && state.isPostSettingsButtonEnabled
 +            }
          }
  
          // Set text of the primary action button in the ActionBar
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/GutenbergKitEditorFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/GutenbergKitEditorFragment.kt
+index eb865c9..4e6d059 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/GutenbergKitEditorFragment.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/GutenbergKitEditorFragment.kt
+@@ -19,7 +19,6 @@ import androidx.lifecycle.lifecycleScope
+ import com.google.gson.Gson
+ import kotlinx.coroutines.launch
+ import org.wordpress.android.R
+-import org.wordpress.android.editor.BuildConfig
+ import org.wordpress.android.editor.EditorEditMediaListener
+ import org.wordpress.android.editor.EditorFragmentAbstract
+ import org.wordpress.android.editor.EditorImagePreviewListener
+@@ -314,7 +313,8 @@ class GutenbergKitEditorFragment : GutenbergKitEditorFragmentBase() {
+     @Suppress("DEPRECATION")
+     override fun onPrepareOptionsMenu(menu: Menu) {
+         val debugMenuItem = menu.findItem(org.wordpress.android.editor.R.id.debugmenu)
+-        debugMenuItem.isVisible = BuildConfig.DEBUG
++        // The Debug Menu is a Gutenberg library item that does nothing in this app, so always hide it.
++        debugMenuItem.isVisible = false
+ 
+         @Suppress("DEPRECATION") super.onPrepareOptionsMenu(menu)
+     }
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
 index c4fc6e4..172dd5b 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/editor/StorePostViewModel.kt
@@ -547,6 +2362,218 @@ index c4fc6e4..172dd5b 100644
      }
  
      fun showSavingProgressDialog() {
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt
+new file mode 100644
+index 0000000..5dbc770
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt
+@@ -0,0 +1,113 @@
++package org.wordpress.android.ui.prefs
++
++import android.content.Context
++import android.content.SharedPreferences
++import dagger.hilt.android.qualifiers.ApplicationContext
++import javax.inject.Inject
++import javax.inject.Singleton
++
++/**
++ * Right News: "Desh Raj Modification" settings — ON/OFF toggles for the
++ * custom features of this build, shown in a section at the top of the
++ * Me tab. Stored in a dedicated SharedPreferences file so the toggles
++ * survive app restarts. All features default to ON (current behaviour).
++ *
++ * - Desh Raj Meta: the hidden meta block ("Desh Raj Meta" + slug/tags/
++ *   categories) is applied to the post on save. When OFF, the block is
++ *   still removed from the content, but nothing is applied to the post.
++ * - Auto featured image: a photo from the Download folder is attached
++ *   as the featured image on save. Mode [AutoFeaturedImageMode.SLUG_NAME]
++ *   (default) picks the newest photo named after the post slug;
++ *   [AutoFeaturedImageMode.OLD_TO_NEW] picks, oldest first, the first
++ *   unused photo sharing ANY meaningful word with the news (title, slug,
++ *   tags or category; loose keyword matching — filler words like "me",
++ *   "ki", "aur" never match); if none matches, nothing is attached.
++ *   Used photos are tracked by MediaStore ID (see [markPhotoUsed]).
++ * - Post Settings button: the toolbar button beside PUBLISH.
++ * - Empty paragraph fix: strips the empty paragraph block left behind
++ *   after the meta block is removed. When OFF, the empty block remains
++ *   (the old behaviour).
++ */
++@Singleton
++class DeshRajPrefs @Inject constructor(
++    @ApplicationContext private val context: Context
++) {
++    enum class AutoFeaturedImageMode {
++        SLUG_NAME,
++        OLD_TO_NEW
++    }
++
++    private val prefs: SharedPreferences by lazy {
++        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++    }
++
++    fun isDeshRajMetaEnabled(): Boolean =
++        prefs.getBoolean(KEY_DESH_RAJ_META_ENABLED, true)
++
++    fun setDeshRajMetaEnabled(enabled: Boolean) {
++        prefs.edit().putBoolean(KEY_DESH_RAJ_META_ENABLED, enabled).apply()
++    }
++
++    fun isAutoFeaturedImageEnabled(): Boolean =
++        prefs.getBoolean(KEY_AUTO_FEATURED_IMAGE_ENABLED, true)
++
++    fun setAutoFeaturedImageEnabled(enabled: Boolean) {
++        prefs.edit().putBoolean(KEY_AUTO_FEATURED_IMAGE_ENABLED, enabled).apply()
++    }
++
++    fun getAutoFeaturedImageMode(): AutoFeaturedImageMode {
++        val raw = prefs.getString(KEY_AUTO_FEATURED_IMAGE_MODE, null)
++        return try {
++            if (raw == null) AutoFeaturedImageMode.SLUG_NAME else AutoFeaturedImageMode.valueOf(raw)
++        } catch (e: IllegalArgumentException) {
++            AutoFeaturedImageMode.SLUG_NAME
++        }
++    }
++
++    fun setAutoFeaturedImageMode(mode: AutoFeaturedImageMode) {
++        prefs.edit().putString(KEY_AUTO_FEATURED_IMAGE_MODE, mode.name).apply()
++    }
++
++    fun isPostSettingsButtonEnabled(): Boolean =
++        prefs.getBoolean(KEY_POST_SETTINGS_BUTTON_ENABLED, true)
++
++    fun setPostSettingsButtonEnabled(enabled: Boolean) {
++        prefs.edit().putBoolean(KEY_POST_SETTINGS_BUTTON_ENABLED, enabled).apply()
++    }
++
++    fun isEmptyParagraphFixEnabled(): Boolean =
++        prefs.getBoolean(KEY_EMPTY_PARAGRAPH_FIX_ENABLED, true)
++
++    fun setEmptyParagraphFixEnabled(enabled: Boolean) {
++        prefs.edit().putBoolean(KEY_EMPTY_PARAGRAPH_FIX_ENABLED, enabled).apply()
++    }
++
++    /**
++     * MediaStore IDs of photos already used by the old-to-new featured
++     * image mode. Tracked by ID (not filename): a deleted photo simply
++     * is not found any more, and a re-downloaded photo with the same
++     * name gets a new ID and can be used again. A photo stays "used"
++     * even if its post's featured image is removed later.
++     */
++    fun getUsedPhotoIds(): Set<Long> =
++        prefs.getStringSet(KEY_USED_PHOTO_IDS, emptySet())
++            ?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
++
++    fun markPhotoUsed(mediaStoreId: Long) {
++        val updated = getUsedPhotoIds().toMutableSet()
++        updated.add(mediaStoreId)
++        prefs.edit()
++            .putStringSet(KEY_USED_PHOTO_IDS, updated.map { it.toString() }.toSet())
++            .apply()
++    }
++
++    companion object {
++        private const val PREFS_NAME = "desh_raj_modification"
++        private const val KEY_DESH_RAJ_META_ENABLED = "desh_raj_meta_enabled"
++        private const val KEY_AUTO_FEATURED_IMAGE_ENABLED = "auto_featured_image_enabled"
++        private const val KEY_AUTO_FEATURED_IMAGE_MODE = "auto_featured_image_mode"
++        private const val KEY_POST_SETTINGS_BUTTON_ENABLED = "post_settings_button_enabled"
++        private const val KEY_EMPTY_PARAGRAPH_FIX_ENABLED = "empty_paragraph_fix_enabled"
++        private const val KEY_USED_PHOTO_IDS = "used_photo_ids"
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt b/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt
+index d3ff992..e99e59d 100644
+--- a/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt
++++ b/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt
+@@ -351,6 +351,88 @@ fun <S, T, U, V, W, X, Y> merge(
+     }
+ }
+ 
++/**
++ * Merges seven LiveData sources using a given function. The function returns an object of a new type.
++ * @param sourceA first source
++ * @param sourceB second source
++ * @param sourceC third source
++ * @param sourceD fourth source
++ * @param sourceE fifth source
++ * @param sourceF sixth source
++ * @param sourceG seventh source
++ * @return new data source
++ */
++@Suppress("DestructuringDeclarationWithTooManyEntries", "LongParameterList")
++fun <S, T, U, V, W, X, Y, Z> merge(
++    sourceA: LiveData<S>,
++    sourceB: LiveData<T>,
++    sourceC: LiveData<U>,
++    sourceD: LiveData<V>,
++    sourceE: LiveData<W>,
++    sourceF: LiveData<X>,
++    sourceG: LiveData<Y>,
++    distinct: Boolean = false,
++    merger: (S?, T?, U?, V?, W?, X?, Y?) -> Z?
++): LiveData<Z> {
++    data class SevenItemContainer(
++        val first: S? = null,
++        val second: T? = null,
++        val third: U? = null,
++        val fourth: V? = null,
++        val fifth: W? = null,
++        val sixth: X? = null,
++        val seventh: Y? = null,
++    )
++
++    val mediator = MediatorLiveData<SevenItemContainer>()
++    mediator.value = SevenItemContainer()
++    mediator.addSource(sourceA) {
++        val container = mediator.value
++        if (container?.first != it || !distinct) {
++            mediator.value = container?.copy(first = it)
++        }
++    }
++    mediator.addSource(sourceB) {
++        val container = mediator.value
++        if (container?.second != it || !distinct) {
++            mediator.value = container?.copy(second = it)
++        }
++    }
++    mediator.addSource(sourceC) {
++        val container = mediator.value
++        if (container?.third != it || !distinct) {
++            mediator.value = container?.copy(third = it)
++        }
++    }
++    mediator.addSource(sourceD) {
++        val container = mediator.value
++        if (container?.fourth != it || !distinct) {
++            mediator.value = container?.copy(fourth = it)
++        }
++    }
++    mediator.addSource(sourceE) {
++        val container = mediator.value
++        if (container?.fifth != it || !distinct) {
++            mediator.value = container?.copy(fifth = it)
++        }
++    }
++    mediator.addSource(sourceF) {
++        val container = mediator.value
++        if (container?.sixth != it || !distinct) {
++            mediator.value = container?.copy(sixth = it)
++        }
++    }
++    mediator.addSource(sourceG) {
++        val container = mediator.value
++        if (container?.seventh != it || !distinct) {
++            mediator.value = container?.copy(seventh = it)
++        }
++    }
++    return mediator.mapSafe { (first, second, third, fourth, fifth, sixth, seventh) ->
++        merger(first, second, third, fourth, fifth, sixth, seventh)
++    }
++}
++
+ /**
+  * Merges ten LiveData sources using a given function. The function returns an object of a new type.
+  * @param sourceA first source
 diff --git a/WordPress/src/main/res/drawable/ic_settings_dark_24dp.xml b/WordPress/src/main/res/drawable/ic_settings_dark_24dp.xml
 new file mode 100644
 index 0000000..a8a9301
@@ -565,6 +2592,248 @@ index 0000000..a8a9301
 +      android:fillColor="@color/on_surface_disabled_selector"
 +      android:pathData="M14.5,13.8C13.4,13.8 12.4,14.5 12.1,15.6H4V17H12.1C12.4,18 13.4,18.8 14.5,18.8C15.6,18.8 16.6,18.1 16.9,17H20V15.5H16.9C16.6,14.5 15.6,13.8 14.5,13.8ZM11.9,7C11.6,6 10.6,5.2 9.5,5.2C8.4,5.2 7.4,6 7.1,7H4V8.5H7.1C7.4,9.5 8.4,10.3 9.5,10.3C10.6,10.3 11.6,9.6 11.9,8.5H20V7H11.9Z"/>
 +</vector>
+diff --git a/WordPress/src/main/res/layout/activity_author_posts.xml b/WordPress/src/main/res/layout/activity_author_posts.xml
+new file mode 100644
+index 0000000..70c5dd2
+--- /dev/null
++++ b/WordPress/src/main/res/layout/activity_author_posts.xml
+@@ -0,0 +1,29 @@
++<?xml version="1.0" encoding="utf-8"?>
++
++<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:id="@+id/coordinator_layout"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent">
++
++    <com.google.android.material.appbar.AppBarLayout
++        android:id="@+id/appbar_main"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content">
++
++        <com.google.android.material.appbar.MaterialToolbar
++            android:id="@+id/toolbar_main"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            app:theme="@style/WordPress.ActionBar" />
++
++    </com.google.android.material.appbar.AppBarLayout>
++
++    <androidx.fragment.app.FragmentContainerView
++        android:id="@+id/fragment_container"
++        android:name="org.wordpress.android.ui.mysite.authorposts.AuthorPostsFragment"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        app:layout_behavior="@string/appbar_scrolling_view_behavior" />
++
++</androidx.coordinatorlayout.widget.CoordinatorLayout>
+diff --git a/WordPress/src/main/res/layout/author_post_row.xml b/WordPress/src/main/res/layout/author_post_row.xml
+new file mode 100644
+index 0000000..4044b6d
+--- /dev/null
++++ b/WordPress/src/main/res/layout/author_post_row.xml
+@@ -0,0 +1,36 @@
++<?xml version="1.0" encoding="utf-8"?>
++<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    xmlns:tools="http://schemas.android.com/tools"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:foreground="?attr/selectableItemBackground"
++    android:paddingBottom="@dimen/my_site_card_row_padding"
++    android:paddingEnd="@dimen/my_site_card_row_padding"
++    android:paddingStart="@dimen/my_site_card_row_padding"
++    android:paddingTop="@dimen/my_site_card_row_padding">
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/post_title"
++        style="@style/MySitePostItemTitle"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        android:maxLines="2"
++        app:layout_constraintBottom_toTopOf="@id/post_time"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toTopOf="parent"
++        tools:text="Example post title about the news of the day" />
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/post_time"
++        style="@style/MySitePostItemExcerpt"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toBottomOf="@id/post_title"
++        tools:text="10:30 AM" />
++
++</androidx.constraintlayout.widget.ConstraintLayout>
+diff --git a/WordPress/src/main/res/layout/author_posts_fragment.xml b/WordPress/src/main/res/layout/author_posts_fragment.xml
+new file mode 100644
+index 0000000..53560b8
+--- /dev/null
++++ b/WordPress/src/main/res/layout/author_posts_fragment.xml
+@@ -0,0 +1,118 @@
++<?xml version="1.0" encoding="utf-8"?>
++<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    xmlns:tools="http://schemas.android.com/tools"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent">
++
++    <LinearLayout
++        android:id="@+id/date_navigation"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        android:gravity="center_vertical"
++        android:orientation="horizontal"
++        android:paddingBottom="@dimen/margin_medium"
++        android:paddingTop="@dimen/margin_medium"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toTopOf="parent">
++
++        <ImageButton
++            android:id="@+id/previous_day"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:background="?attr/selectableItemBackgroundBorderless"
++            android:padding="@dimen/margin_medium"
++            android:src="@drawable/ic_chevron_left_white_24dp"
++            app:tint="?attr/wpColorOnSurfaceMedium" />
++
++        <com.google.android.material.textview.MaterialTextView
++            android:id="@+id/date_label"
++            style="@style/DashboardCardSubtitle"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:background="?attr/selectableItemBackground"
++            android:clickable="true"
++            android:focusable="true"
++            android:gravity="center"
++            android:paddingTop="@dimen/margin_medium"
++            android:paddingBottom="@dimen/margin_medium"
++            tools:text="Today" />
++
++        <ImageButton
++            android:id="@+id/next_day"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:background="?attr/selectableItemBackgroundBorderless"
++            android:padding="@dimen/margin_medium"
++            android:src="@drawable/ic_chevron_right_white_24dp"
++            app:tint="?attr/wpColorOnSurfaceMedium" />
++
++    </LinearLayout>
++
++    <androidx.recyclerview.widget.RecyclerView
++        android:id="@+id/posts_list"
++        android:layout_width="0dp"
++        android:layout_height="0dp"
++        android:scrollbars="vertical"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toBottomOf="@id/date_navigation" />
++
++    <ProgressBar
++        android:id="@+id/posts_progress"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toBottomOf="@id/date_navigation" />
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/posts_empty"
++        style="@style/MySiteTodaysStatsCardMessage"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        android:gravity="center"
++        android:visibility="gone"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toBottomOf="@id/date_navigation"
++        tools:text="No posts by this author on this day"
++        tools:visibility="visible" />
++
++    <LinearLayout
++        android:id="@+id/posts_error"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        android:gravity="center_horizontal"
++        android:orientation="vertical"
++        android:visibility="gone"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toBottomOf="@id/date_navigation"
++        tools:visibility="visible">
++
++        <com.google.android.material.textview.MaterialTextView
++            android:id="@+id/posts_error_message"
++            style="@style/MySiteErrorCardSubtitle"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:gravity="center"
++            tools:text="Couldn't load posts" />
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/posts_retry"
++            style="@style/MySiteErrorCardRetry"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="@dimen/margin_medium"
++            android:text="@string/retry" />
++
++    </LinearLayout>
++
++</androidx.constraintlayout.widget.ConstraintLayout>
+diff --git a/WordPress/src/main/res/layout/author_stats_row.xml b/WordPress/src/main/res/layout/author_stats_row.xml
+new file mode 100644
+index 0000000..4b4f6f1
+--- /dev/null
++++ b/WordPress/src/main/res/layout/author_stats_row.xml
+@@ -0,0 +1,35 @@
++<?xml version="1.0" encoding="utf-8"?>
++<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    xmlns:tools="http://schemas.android.com/tools"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:foreground="?attr/selectableItemBackground"
++    android:paddingBottom="@dimen/my_site_card_row_padding"
++    android:paddingEnd="@dimen/my_site_card_row_padding"
++    android:paddingStart="@dimen/my_site_card_row_padding"
++    android:paddingTop="@dimen/my_site_card_row_padding">
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/author_name"
++        style="@style/MySitePostItemTitle"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toStartOf="@id/post_count"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toTopOf="parent"
++        tools:text="Desh" />
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/post_count"
++        style="@style/DashboardCardSubtitle"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:textAlignment="viewEnd"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintTop_toTopOf="parent"
++        tools:text="12" />
++
++</androidx.constraintlayout.widget.ConstraintLayout>
 diff --git a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml b/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
 index 62262e4..3017fbd 100644
 --- a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
@@ -809,6 +3078,251 @@ index 62262e4..3017fbd 100644
              <LinearLayout
                  android:id="@+id/post_excerpt_container"
                  style="@style/PostSettingsContainer">
+diff --git a/WordPress/src/main/res/layout/fragment_post_settings_tags.xml b/WordPress/src/main/res/layout/fragment_post_settings_tags.xml
+index 553df11..ee5ba6c 100644
+--- a/WordPress/src/main/res/layout/fragment_post_settings_tags.xml
++++ b/WordPress/src/main/res/layout/fragment_post_settings_tags.xml
+@@ -1,5 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
+     android:layout_width="match_parent"
+     android:layout_height="match_parent"
+     android:theme="@style/PostSettingsTheme"
+@@ -10,7 +11,8 @@
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+         android:layout_margin="@dimen/margin_large"
+-        android:hint="@string/tags_separate_with_commas">
++        android:hint="@string/tags_separate_with_commas"
++        app:endIconMode="clear_text">
+ 
+         <com.google.android.material.textfield.TextInputEditText
+             android:id="@+id/tags_edit_text"
+diff --git a/WordPress/src/main/res/layout/me_fragment.xml b/WordPress/src/main/res/layout/me_fragment.xml
+index 95b328b..cf08163 100644
+--- a/WordPress/src/main/res/layout/me_fragment.xml
++++ b/WordPress/src/main/res/layout/me_fragment.xml
+@@ -88,6 +88,139 @@
+ 
+             </com.google.android.material.card.MaterialCardView>
+ 
++            <!-- Right News: "Desh Raj Modification" — ON/OFF toggles for the
++                 custom features of this build. Always visible, above My Profile. -->
++            <LinearLayout
++                android:id="@+id/desh_raj_modification_container"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="vertical"
++                android:paddingTop="@dimen/margin_medium">
++
++                <org.wordpress.android.widgets.WPTextView
++                    android:id="@+id/desh_raj_modification_title"
++                    style="@style/MySiteTitleLabel"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:paddingHorizontal="@dimen/me_list_row_padding_horizontal"
++                    android:paddingBottom="@dimen/margin_medium"
++                    android:text="@string/desh_raj_modification_title" />
++
++                <LinearLayout
++                    android:id="@+id/desh_raj_meta_row"
++                    style="@style/MeListRowLayout">
++
++                    <org.wordpress.android.widgets.WPTextView
++                        android:id="@+id/desh_raj_meta_label"
++                        style="@style/MeListRowTextView"
++                        android:layout_width="0dp"
++                        android:layout_weight="1"
++                        android:text="@string/desh_raj_meta_title" />
++
++                    <com.google.android.material.switchmaterial.SwitchMaterial
++                        android:id="@+id/desh_raj_meta_switch"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:layout_gravity="center_vertical" />
++
++                </LinearLayout>
++
++                <org.wordpress.android.widgets.WPTextView
++                    android:id="@+id/desh_raj_meta_example"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginHorizontal="@dimen/me_list_row_padding_horizontal"
++                    android:layout_marginBottom="@dimen/margin_medium"
++                    android:text="@string/desh_raj_meta_example"
++                    android:textAppearance="?attr/textAppearanceBody2"
++                    android:textColor="?attr/wpColorOnSurfaceMedium"
++                    android:typeface="monospace"
++                    android:visibility="gone" />
++
++                <LinearLayout
++                    android:id="@+id/auto_featured_image_row"
++                    style="@style/MeListRowLayout">
++
++                    <org.wordpress.android.widgets.WPTextView
++                        android:id="@+id/auto_featured_image_label"
++                        style="@style/MeListRowTextView"
++                        android:layout_width="0dp"
++                        android:layout_weight="1"
++                        android:text="@string/desh_raj_auto_featured_image_title" />
++
++                    <com.google.android.material.switchmaterial.SwitchMaterial
++                        android:id="@+id/auto_featured_image_switch"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:layout_gravity="center_vertical" />
++
++                </LinearLayout>
++
++                <RadioGroup
++                    android:id="@+id/auto_featured_image_mode_group"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginHorizontal="@dimen/me_list_row_padding_horizontal"
++                    android:layout_marginBottom="@dimen/margin_medium"
++                    android:orientation="vertical"
++                    android:visibility="gone">
++
++                    <com.google.android.material.radiobutton.MaterialRadioButton
++                        android:id="@+id/auto_featured_image_mode_slug"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/desh_raj_auto_featured_image_mode_slug" />
++
++                    <com.google.android.material.radiobutton.MaterialRadioButton
++                        android:id="@+id/auto_featured_image_mode_old_to_new"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/desh_raj_auto_featured_image_mode_old_to_new" />
++
++                </RadioGroup>
++
++                <LinearLayout
++                    android:id="@+id/post_settings_button_row"
++                    style="@style/MeListRowLayout">
++
++                    <org.wordpress.android.widgets.WPTextView
++                        android:id="@+id/post_settings_button_label"
++                        style="@style/MeListRowTextView"
++                        android:layout_width="0dp"
++                        android:layout_weight="1"
++                        android:text="@string/desh_raj_post_settings_button_title" />
++
++                    <com.google.android.material.switchmaterial.SwitchMaterial
++                        android:id="@+id/post_settings_button_switch"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:layout_gravity="center_vertical" />
++
++                </LinearLayout>
++
++                <LinearLayout
++                    android:id="@+id/empty_paragraph_fix_row"
++                    style="@style/MeListRowLayout">
++
++                    <org.wordpress.android.widgets.WPTextView
++                        android:id="@+id/empty_paragraph_fix_label"
++                        style="@style/MeListRowTextView"
++                        android:layout_width="0dp"
++                        android:layout_weight="1"
++                        android:text="@string/desh_raj_empty_paragraph_fix_title" />
++
++                    <com.google.android.material.switchmaterial.SwitchMaterial
++                        android:id="@+id/empty_paragraph_fix_switch"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:layout_gravity="center_vertical" />
++
++                </LinearLayout>
++
++                <View style="@style/MeListSectionDividerView" />
++
++            </LinearLayout>
++
+             <androidx.compose.ui.platform.ComposeView
+                 android:id="@+id/me_email_verification_compose_view"
+                 android:layout_width="match_parent"
+diff --git a/WordPress/src/main/res/layout/my_site_author_stats_card.xml b/WordPress/src/main/res/layout/my_site_author_stats_card.xml
+new file mode 100644
+index 0000000..4015378
+--- /dev/null
++++ b/WordPress/src/main/res/layout/my_site_author_stats_card.xml
+@@ -0,0 +1,74 @@
++<?xml version="1.0" encoding="utf-8"?>
++<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    xmlns:tools="http://schemas.android.com/tools"
++    style="@style/WordPress.CardView.Unelevated"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content">
++
++    <androidx.constraintlayout.widget.ConstraintLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content">
++
++        <include
++            android:id="@+id/my_site_toolbar"
++            layout="@layout/my_site_card_toolbar"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toTopOf="parent" />
++
++        <androidx.recyclerview.widget.RecyclerView
++            android:id="@+id/author_rows"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:nestedScrollingEnabled="false"
++            app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toBottomOf="@id/my_site_toolbar"
++            tools:visibility="gone" />
++
++        <ProgressBar
++            android:id="@+id/author_stats_progress"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="@dimen/margin_large"
++            android:layout_marginBottom="@dimen/margin_large"
++            app:layout_constraintBottom_toBottomOf="parent"
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toBottomOf="@id/my_site_toolbar"
++            tools:visibility="visible" />
++
++        <com.google.android.material.textview.MaterialTextView
++            android:id="@+id/author_stats_message"
++            style="@style/MySiteTodaysStatsCardMessage"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:gravity="center"
++            android:visibility="gone"
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toBottomOf="@id/my_site_toolbar"
++            tools:text="No posts published today yet"
++            tools:visibility="visible" />
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/author_stats_retry"
++            style="@style/MySiteErrorCardRetry"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="@dimen/margin_medium"
++            android:layout_marginBottom="@dimen/margin_large"
++            android:text="@string/retry"
++            android:visibility="gone"
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toBottomOf="@id/author_stats_message"
++            tools:visibility="visible" />
++
++    </androidx.constraintlayout.widget.ConstraintLayout>
++
++</com.google.android.material.card.MaterialCardView>
 diff --git a/WordPress/src/main/res/menu/edit_post.xml b/WordPress/src/main/res/menu/edit_post.xml
 index 160d404..a98731c 100644
 --- a/WordPress/src/main/res/menu/edit_post.xml
@@ -888,12 +3402,80 @@ index 160d404..a98731c 100644
 +        tools:ignore="AlwaysShowAction" />
 +
  </menu>
+diff --git a/WordPress/src/main/res/values/strings.xml b/WordPress/src/main/res/values/strings.xml
+index 443a5b8..5bdeb84 100644
+--- a/WordPress/src/main/res/values/strings.xml
++++ b/WordPress/src/main/res/values/strings.xml
+@@ -2713,6 +2713,25 @@
+     <!--Me-->
+     <string name="me_profile_photo">Profile Photo</string>
+     <string name="me_btn_app_settings">App Settings</string>
++    <!--Right News: Desh Raj Modification toggles (Me tab)-->
++    <string name="desh_raj_modification_title">Desh Raj Modification</string>
++    <string name="desh_raj_meta_title">Desh Raj Meta</string>
++    <string name="desh_raj_meta_example">Desh Raj Meta\nslug: shimla-barfbari-paryatak-bheed\ntags: Shimla Snowfall, Tourism\ncategories: Himachal</string>
++    <string name="desh_raj_auto_featured_image_title">Auto featured image</string>
++    <string name="desh_raj_auto_featured_image_mode_slug">Slug naam wali photo</string>
++    <string name="desh_raj_auto_featured_image_mode_old_to_new">Old to new (agli photo)</string>
++    <string name="desh_raj_post_settings_button_title">Post Settings button</string>
++    <string name="desh_raj_empty_paragraph_fix_title">Empty paragraph fix</string>
++    <!--Right News: Author Stats (My Site home tab)-->
++    <string name="author_stats_card_title">Author Stats</string>
++    <string name="author_stats_error">Couldn\'t load author stats</string>
++    <string name="author_stats_empty">No posts published today yet</string>
++    <string name="author_stats_today">Today</string>
++    <string name="author_stats_posts_error">Couldn\'t load posts</string>
++    <string name="author_stats_posts_empty">No posts by this author on this day</string>
++    <string name="author_stats_previous_day">Previous day</string>
++    <string name="author_stats_next_day">Next day</string>
++    <string name="author_stats_untitled_post">(No title)</string>
+     <string name="me_btn_experimental_features">Experimental Features</string>
+     <string name="me_btn_help_and_support">Help &amp; Support</string>
+     <string name="me_btn_share">Share WordPress with a friend</string>
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsViewModelSliceTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsViewModelSliceTest.kt
+index a53d61c..531bd41 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsViewModelSliceTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/CardsViewModelSliceTest.kt
+@@ -37,6 +37,7 @@ import org.wordpress.android.fluxc.tools.FormattableContent
+ import org.wordpress.android.fluxc.utils.PreferenceUtils.PreferenceUtilsWrapper
+ import org.wordpress.android.ui.mysite.cards.dashboard.activity.ActivityLogCardViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.activity.DashboardActivityLogCardFeatureUtils
++import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.pages.PagesCardViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.posts.PostsCardViewModelSlice
+ import org.wordpress.android.ui.mysite.cards.dashboard.todaysstats.TodaysStatsViewModelSlice
+@@ -230,6 +231,9 @@ class CardsViewModelSliceTest : BaseUnitTest() {
+     @Mock
+     private lateinit var todaysStatsViewModelSlice: TodaysStatsViewModelSlice
+ 
++    @Mock
++    private lateinit var authorStatsViewModelSlice: AuthorStatsViewModelSlice
++
+     @Mock
+     private lateinit var postsCardViewModelSlice: PostsCardViewModelSlice
+ 
+@@ -271,6 +275,7 @@ class CardsViewModelSliceTest : BaseUnitTest() {
+         whenever(dynamicCardsViewModelSlice.topDynamicCards).thenReturn(MutableLiveData())
+         whenever(dynamicCardsViewModelSlice.bottomDynamicCards).thenReturn(MutableLiveData())
+         whenever(todaysStatsViewModelSlice.uiModel).thenReturn(MutableLiveData())
++        whenever(authorStatsViewModelSlice.uiModel).thenReturn(MutableLiveData())
+         whenever(pagesCardViewModelSlice.uiModel).thenReturn(MutableLiveData())
+         whenever(postsCardViewModelSlice.uiModel).thenReturn(MutableLiveData())
+         whenever(activityLogCardViewModelSlice.uiModel).thenReturn(MutableLiveData())
+@@ -284,6 +289,7 @@ class CardsViewModelSliceTest : BaseUnitTest() {
+             pagesCardViewModelSlice,
+             dynamicCardsViewModelSlice,
+             todaysStatsViewModelSlice,
++            authorStatsViewModelSlice,
+             postsCardViewModelSlice,
+             activityLogCardViewModelSlice,
+             preferenceUtilsWrapper,
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt
 new file mode 100644
-index 0000000..77b0819
+index 0000000..d375952
 --- /dev/null
 +++ b/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,243 @@
 +package org.wordpress.android.ui.posts
 +
 +import org.junit.Assert.assertEquals
@@ -912,7 +3494,7 @@ index 0000000..77b0819
 +
 +    @Test
 +    fun `html comment meta is parsed and removed`() {
-+        val content = "<!-- meta\nslug: delhi-test\ntags: Delhi, Test\n" +
++        val content = "<!-- Desh Raj Meta\nslug: delhi-test\ntags: Delhi, Test\n" +
 +            "categories: Delhi, National\n-->\n<p><b>Delhi News:</b> khabar</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -951,7 +3533,7 @@ index 0000000..77b0819
 +
 +    @Test
 +    fun `markdown comment meta is parsed and removed`() {
-+        val content = "Body text\n[//]: # (meta slug: md-test " +
++        val content = "Body text\n[//]: # (Desh Raj Meta slug: md-test " +
 +            "tags: Delhi, Test categories: Delhi)\nMore body."
 +        val result = parser.parse(content)
 +        assertEquals("md-test", result.meta.slug)
@@ -963,7 +3545,7 @@ index 0000000..77b0819
 +    @Test
 +    fun `escaped html comment in one paragraph is parsed and removed`() {
 +        // Gutenberg escapes "<!--" to "&lt;!--" when pasted into a paragraph.
-+        val content = "<p>&lt;!-- meta<br>slug: delhi-test<br>" +
++        val content = "<p>&lt;!-- Desh Raj Meta<br>slug: delhi-test<br>" +
 +            "tags: Delhi, Test<br>categories: Delhi<br>--&gt;</p><p>khabar</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -974,7 +3556,7 @@ index 0000000..77b0819
 +
 +    @Test
 +    fun `escaped html comment split across paragraphs is parsed and removed`() {
-+        val content = "<p>&lt;!-- meta</p><p>slug: delhi-test</p>" +
++        val content = "<p>&lt;!-- Desh Raj Meta</p><p>slug: delhi-test</p>" +
 +            "<p>tags: Delhi, Test</p><p>categories: Delhi</p><p>--&gt;</p><p>khabar</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -998,7 +3580,7 @@ index 0000000..77b0819
 +    fun `markdown comment at the end is parsed and removed`() {
 +        // Single-line form: survives a one-shot Gutenberg paste as plain
 +        // text, unlike an HTML comment which the paste handler strips.
-+        val content = "<p>khabar</p><p>[//]: # (meta slug: md-test " +
++        val content = "<p>khabar</p><p>[//]: # (Desh Raj Meta slug: md-test " +
 +            "tags: Delhi, Test categories: Delhi)</p>"
 +        val result = parser.parse(content)
 +        assertEquals("md-test", result.meta.slug)
@@ -1011,18 +3593,18 @@ index 0000000..77b0819
 +    fun `plain meta line at the end is parsed and removed`() {
 +        // Recommended one-shot paste form: plain text survives Gutenberg
 +        // paste, unlike an HTML comment or a Markdown link definition.
-+        val content = "<p>khabar</p><p>META slug: delhi-test " +
++        val content = "<p>khabar</p><p>Desh Raj Meta slug: delhi-test " +
 +            "tags: Delhi, Test categories: Delhi</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
 +        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
 +        assertEquals(listOf("Delhi"), result.meta.categories)
-+        assertTrue(!result.cleanedContent.contains("META"))
++        assertTrue(!result.cleanedContent.contains("Desh Raj Meta"))
 +    }
 +
 +    @Test
 +    fun `plain meta line does not swallow following content`() {
-+        val content = "<p>META slug: delhi-test tags: Delhi, Test " +
++        val content = "<p>Desh Raj Meta slug: delhi-test tags: Delhi, Test " +
 +            "categories: Delhi</p><p>khabar</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -1032,7 +3614,7 @@ index 0000000..77b0819
 +    @Test
 +    fun `readable multi-line meta block across paragraphs is parsed`() {
 +        // One field per line, so slug/tags/categories are easy to tell apart.
-+        val content = "<p>khabar</p><p>META</p><p>slug: delhi-test</p>" +
++        val content = "<p>khabar</p><p>Desh Raj Meta</p><p>slug: delhi-test</p>" +
 +            "<p>tags: Delhi, Test</p><p>categories: Delhi</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -1044,7 +3626,7 @@ index 0000000..77b0819
 +
 +    @Test
 +    fun `readable multi-line meta block with br separators is parsed`() {
-+        val content = "<p>khabar</p><p>META<br>slug: delhi-test<br>" +
++        val content = "<p>khabar</p><p>Desh Raj Meta<br>slug: delhi-test<br>" +
 +            "tags: Delhi, Test<br>categories: Delhi</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -1061,7 +3643,7 @@ index 0000000..77b0819
 +        // ("Start writing..."). The whole empty block must go.
 +        val content = "<!-- wp:paragraph -->\n<p>khabar</p>\n<!-- /wp:paragraph -->\n\n" +
 +            "<!-- wp:heading -->\n<h2 class=\"wp-block-heading\">Heading</h2>\n<!-- /wp:heading -->\n\n" +
-+            "<!-- wp:paragraph -->\n<p>META<br>slug: delhi-test<br>" +
++            "<!-- wp:paragraph -->\n<p>Desh Raj Meta<br>slug: delhi-test<br>" +
 +            "tags: Delhi, Test<br>categories: Delhi</p>\n<!-- /wp:paragraph -->"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -1075,7 +3657,7 @@ index 0000000..77b0819
 +    @Test
 +    fun `comment-only empty paragraph shell is removed`() {
 +        val content = "<p>khabar</p><!-- wp:paragraph --><!-- /wp:paragraph -->" +
-+            "<p>META slug: delhi-test tags: Delhi, Test categories: Delhi</p>"
++            "<p>Desh Raj Meta slug: delhi-test tags: Delhi, Test categories: Delhi</p>"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
 +        assertEquals("<p>khabar</p>", result.cleanedContent)
@@ -1084,7 +3666,7 @@ index 0000000..77b0819
 +    @Test
 +    fun `non-empty paragraph block is preserved`() {
 +        val content = "<!-- wp:paragraph -->\n<p>khabar text</p>\n<!-- /wp:paragraph -->\n\n" +
-+            "<!-- wp:paragraph -->\n<p>META<br>slug: delhi-test<br>" +
++            "<!-- wp:paragraph -->\n<p>Desh Raj Meta<br>slug: delhi-test<br>" +
 +            "tags: Delhi, Test<br>categories: Delhi</p>\n<!-- /wp:paragraph -->"
 +        val result = parser.parse(content)
 +        assertEquals("delhi-test", result.meta.slug)
@@ -1101,6 +3683,40 @@ index 0000000..77b0819
 +        assertNull(result.meta.slug)
 +        assertTrue(result.meta.tags.isEmpty())
 +        assertEquals(content, result.cleanedContent)
++    }
++
++    @Test
++    fun `old META marker no longer works`() {
++        // The marker is "Desh Raj Meta" only — a bare "META" block must
++        // be left alone (no slug applied, content unchanged).
++        val content = "<p>khabar</p><p>META slug: delhi-test " +
++            "tags: Delhi, Test categories: Delhi</p>"
++        val result = parser.parse(content)
++        assertNull(result.meta.slug)
++        assertTrue(result.meta.tags.isEmpty())
++        assertEquals(content, result.cleanedContent)
++    }
++
++    @Test
++    fun `desh raj meta marker matches case-insensitively`() {
++        val content = "<p>khabar</p><p>DESH RAJ META slug: delhi-test " +
++            "tags: Delhi, Test categories: Delhi</p>"
++        val result = parser.parse(content)
++        assertEquals("delhi-test", result.meta.slug)
++        assertEquals(listOf("Delhi", "Test"), result.meta.tags)
++    }
++
++    @Test
++    fun `empty paragraph fix off keeps the empty block`() {
++        // Toggle OFF: the empty paragraph block left behind after the
++        // meta block is removed stays in the content (old behaviour).
++        val content = "<!-- wp:paragraph -->\n<p>khabar</p>\n<!-- /wp:paragraph -->\n\n" +
++            "<!-- wp:paragraph -->\n<p>Desh Raj Meta<br>slug: delhi-test<br>" +
++            "tags: Delhi, Test<br>categories: Delhi</p>\n<!-- /wp:paragraph -->"
++        val result = parser.parse(content, stripEmptyParagraphs = false)
++        assertEquals("delhi-test", result.meta.slug)
++        assertTrue(result.cleanedContent.contains("<!-- wp:paragraph -->"))
++        assertTrue(result.cleanedContent.contains("<p></p>"))
 +    }
 +}
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
