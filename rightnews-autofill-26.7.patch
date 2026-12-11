@@ -400,79 +400,104 @@ index 0000000..a8a9301
 +      android:pathData="M14.5,13.8C13.4,13.8 12.4,14.5 12.1,15.6H4V17H12.1C12.4,18 13.4,18.8 14.5,18.8C15.6,18.8 16.6,18.1 16.9,17H20V15.5H16.9C16.6,14.5 15.6,13.8 14.5,13.8ZM11.9,7C11.6,6 10.6,5.2 9.5,5.2C8.4,5.2 7.4,6 7.1,7H4V8.5H7.1C7.4,9.5 8.4,10.3 9.5,10.3C10.6,10.3 11.6,9.6 11.9,8.5H20V7H11.9Z"/>
 +</vector>
 diff --git a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml b/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
-index 62262e4..092fa6b 100644
+index 62262e4..3017fbd 100644
 --- a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
 +++ b/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
-@@ -11,6 +11,65 @@
+@@ -11,94 +11,49 @@
          android:layout_height="wrap_content"
          android:orientation="vertical">
  
+-        <!--Publish-->
 +        <!--Categories & Tags-->
-+
+ 
+-        <LinearLayout style="@style/PostSettingsCardViewInnerLayout">
 +
 +        <LinearLayout
 +            android:id="@+id/post_categories_and_tags_card"
 +            style="@style/PostSettingsCardViewInnerLayout">
-+
-+            <com.google.android.material.textview.MaterialTextView
+ 
+             <com.google.android.material.textview.MaterialTextView
+-                android:id="@+id/post_settings_publish"
 +                android:id="@+id/post_settings_categories_and_tags_header"
-+                style="@style/PostSettingsSectionHeader"
+                 style="@style/PostSettingsSectionHeader"
+-                android:text="@string/post_settings_publish" />
+-
+-            <LinearLayout
+-                android:id="@+id/post_status_container"
+-                style="@style/PostSettingsContainer">
+-
+-                <com.google.android.material.textview.MaterialTextView
+-                    style="@style/PostSettingsTitle"
+-                    android:text="@string/post_settings_status" />
+-
+-                <com.google.android.material.textview.MaterialTextView
+-                    android:id="@+id/post_status"
+-                    style="@style/PostSettingsSubtitle" />
+-            </LinearLayout>
+-
+-            <View style="@style/PostSettingsDivider" />
 +                android:text="Slug, Tags, Category" />
-+
-+            <LinearLayout
+ 
+             <LinearLayout
+-                android:id="@+id/publish_date_container"
 +                android:id="@+id/post_slug_container"
-+                style="@style/PostSettingsContainer">
-+
-+                <com.google.android.material.textview.MaterialTextView
-+                    style="@style/PostSettingsTitle"
+                 style="@style/PostSettingsContainer">
+ 
+                 <com.google.android.material.textview.MaterialTextView
+-                    android:id="@+id/publish_date_title"
+                     style="@style/PostSettingsTitle"
+-                    android:text="@string/publish_date" />
 +                    android:text="@string/post_settings_slug" />
-+
-+                <com.google.android.material.textview.MaterialTextView
+ 
+                 <com.google.android.material.textview.MaterialTextView
+-                    android:id="@+id/publish_date"
 +                    android:id="@+id/post_slug"
-+                    style="@style/PostSettingsSubtitle"
+                     style="@style/PostSettingsSubtitle"
+-                    android:hint="@string/immediately" />
 +                    android:hint="@string/post_settings_not_set" />
-+            </LinearLayout>
-+
-+            <View style="@style/PostSettingsDivider" />
-+
-+            <LinearLayout
-+                android:id="@+id/post_tags_container"
-+                style="@style/PostSettingsContainer">
-+
-+                <com.google.android.material.textview.MaterialTextView
-+                    style="@style/PostSettingsTitle"
-+                    android:text="@string/post_settings_tags" />
-+
-+                <com.google.android.material.textview.MaterialTextView
-+                    android:id="@+id/post_tags"
-+                    style="@style/PostSettingsSubtitle"
-+                    android:hint="@string/post_settings_not_set" />
-+            </LinearLayout>
-+
-+            <View style="@style/PostSettingsDivider" />
-+
-+            <LinearLayout
-+                android:id="@+id/post_categories_container"
-+                style="@style/PostSettingsContainer">
-+
-+                <com.google.android.material.textview.MaterialTextView
-+                    style="@style/PostSettingsTitle"
-+                    android:text="@string/categories" />
-+
-+                <com.google.android.material.textview.MaterialTextView
-+                    android:id="@+id/post_categories"
-+                    style="@style/PostSettingsSubtitle"
-+                    android:hint="@string/post_settings_not_set" />
-+            </LinearLayout>
-+        </LinearLayout>
-+
-         <!--Publish-->
- 
-         <LinearLayout style="@style/PostSettingsCardViewInnerLayout">
-@@ -88,49 +147,6 @@
              </LinearLayout>
-         </LinearLayout>
  
+             <View style="@style/PostSettingsDivider" />
+ 
+             <LinearLayout
+-                android:id="@+id/post_password_container"
++                android:id="@+id/post_tags_container"
+                 style="@style/PostSettingsContainer">
+ 
+                 <com.google.android.material.textview.MaterialTextView
+                     style="@style/PostSettingsTitle"
+-                    android:text="@string/password" />
++                    android:text="@string/post_settings_tags" />
+ 
+                 <com.google.android.material.textview.MaterialTextView
+-                    android:id="@+id/post_password"
++                    android:id="@+id/post_tags"
+                     style="@style/PostSettingsSubtitle"
+                     android:hint="@string/post_settings_not_set" />
+             </LinearLayout>
+ 
+-            <View
+-                android:id="@+id/post_author_divider"
+-                style="@style/PostSettingsDivider"
+-                android:visibility="gone"
+-                tools:visibility="visible" />
+-
+-            <LinearLayout
+-                android:id="@+id/post_author_container"
+-                style="@style/PostSettingsContainer"
+-                android:visibility="gone"
+-                tools:visibility="visible" >
+-
+-                <com.google.android.material.textview.MaterialTextView
+-                    style="@style/PostSettingsTitle"
+-                    android:text="@string/post_settings_author" />
+-
+-                <com.google.android.material.textview.MaterialTextView
+-                    android:id="@+id/post_author"
+-                    style="@style/PostSettingsSubtitle" />
+-            </LinearLayout>
+-        </LinearLayout>
+-
 -        <!--Categories & Tags-->
 -
 -
@@ -484,20 +509,14 @@ index 62262e4..092fa6b 100644
 -                android:id="@+id/post_settings_categories_and_tags_header"
 -                style="@style/PostSettingsSectionHeader"
 -                android:text="@string/post_settings_categories_and_tags" />
--
--            <LinearLayout
--                android:id="@+id/post_categories_container"
--                style="@style/PostSettingsContainer">
--
--                <com.google.android.material.textview.MaterialTextView
--                    style="@style/PostSettingsTitle"
--                    android:text="@string/categories" />
--
--                <com.google.android.material.textview.MaterialTextView
--                    android:id="@+id/post_categories"
--                    style="@style/PostSettingsSubtitle"
--                    android:hint="@string/post_settings_not_set" />
--            </LinearLayout>
++            <View style="@style/PostSettingsDivider" />
+ 
+             <LinearLayout
+                 android:id="@+id/post_categories_container"
+@@ -113,22 +68,6 @@
+                     style="@style/PostSettingsSubtitle"
+                     android:hint="@string/post_settings_not_set" />
+             </LinearLayout>
 -
 -            <View style="@style/PostSettingsDivider" />
 -
@@ -514,11 +533,93 @@ index 62262e4..092fa6b 100644
 -                    style="@style/PostSettingsSubtitle"
 -                    android:hint="@string/post_settings_not_set" />
 -            </LinearLayout>
--        </LinearLayout>
--
+         </LinearLayout>
+ 
          <!--Featured Image-->
+@@ -243,6 +182,83 @@
  
+         </LinearLayout>
  
++        <!--Publish-->
++
++        <LinearLayout style="@style/PostSettingsCardViewInnerLayout">
++
++            <com.google.android.material.textview.MaterialTextView
++                android:id="@+id/post_settings_publish"
++                style="@style/PostSettingsSectionHeader"
++                android:text="@string/post_settings_publish" />
++
++            <LinearLayout
++                android:id="@+id/post_status_container"
++                style="@style/PostSettingsContainer">
++
++                <com.google.android.material.textview.MaterialTextView
++                    style="@style/PostSettingsTitle"
++                    android:text="@string/post_settings_status" />
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/post_status"
++                    style="@style/PostSettingsSubtitle" />
++            </LinearLayout>
++
++            <View style="@style/PostSettingsDivider" />
++
++            <LinearLayout
++                android:id="@+id/publish_date_container"
++                style="@style/PostSettingsContainer">
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/publish_date_title"
++                    style="@style/PostSettingsTitle"
++                    android:text="@string/publish_date" />
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/publish_date"
++                    style="@style/PostSettingsSubtitle"
++                    android:hint="@string/immediately" />
++            </LinearLayout>
++
++            <View style="@style/PostSettingsDivider" />
++
++            <LinearLayout
++                android:id="@+id/post_password_container"
++                style="@style/PostSettingsContainer">
++
++                <com.google.android.material.textview.MaterialTextView
++                    style="@style/PostSettingsTitle"
++                    android:text="@string/password" />
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/post_password"
++                    style="@style/PostSettingsSubtitle"
++                    android:hint="@string/post_settings_not_set" />
++            </LinearLayout>
++
++            <View
++                android:id="@+id/post_author_divider"
++                style="@style/PostSettingsDivider"
++                android:visibility="gone"
++                tools:visibility="visible" />
++
++            <LinearLayout
++                android:id="@+id/post_author_container"
++                style="@style/PostSettingsContainer"
++                android:visibility="gone"
++                tools:visibility="visible" >
++
++                <com.google.android.material.textview.MaterialTextView
++                    style="@style/PostSettingsTitle"
++                    android:text="@string/post_settings_author" />
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/post_author"
++                    style="@style/PostSettingsSubtitle" />
++            </LinearLayout>
++        </LinearLayout>
++
+         <!-- Mark as Sticky -->
+ 
+         <LinearLayout
 @@ -344,22 +360,6 @@
                  android:id="@+id/post_format_bottom_separator"
                  style="@style/PostSettingsDivider" />
