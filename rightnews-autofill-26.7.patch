@@ -337,7 +337,7 @@ index 11a3bdb..84e57be 100644
          pagesCardViewModelSlice.clearValue()
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
 new file mode 100644
-index 0000000..3f5b2d8
+index 0000000..ca0705e
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
 @@ -0,0 +1,203 @@
@@ -465,7 +465,7 @@ index 0000000..3f5b2d8
 +                    .build()
 +                client.newCall(request).execute().use { response ->
 +                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-+                    parseAuthors(response.body?.string().orEmpty())
++                    parseAuthors(response.body.string())
 +                }
 +            }
 +        }
@@ -507,7 +507,7 @@ index 0000000..3f5b2d8
 +                client.newCall(request).execute().use { response ->
 +                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
 +                    val totalPages = AuthorStatsApi.parseTotalPages(response.header("X-WP-TotalPages"))
-+                    AuthorStatsPostsPage(parsePosts(response.body?.string().orEmpty()), totalPages)
++                    AuthorStatsPostsPage(parsePosts(response.body.string()), totalPages)
 +                }
 +            }
 +        }
@@ -724,10 +724,10 @@ index 0000000..86c1bf5
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsPostsActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsPostsActivity.kt
 new file mode 100644
-index 0000000..e9f83f0
+index 0000000..3074343
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsPostsActivity.kt
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,323 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import android.app.DatePickerDialog
@@ -760,6 +760,7 @@ index 0000000..e9f83f0
 +import org.wordpress.android.ui.ActivityLauncher
 +import org.wordpress.android.ui.WPWebViewActivity
 +import org.wordpress.android.ui.main.BaseAppCompatActivity
++import org.wordpress.android.util.extensions.getSerializableExtraCompat
 +import java.text.SimpleDateFormat
 +import java.util.Calendar
 +import java.util.Locale
@@ -799,7 +800,14 @@ index 0000000..e9f83f0
 +            actionBar.setHomeButtonEnabled(true)
 +            actionBar.setDisplayHomeAsUpEnabled(true)
 +        }
-+        site = intent.getSerializableExtra(WordPress.SITE) as SiteModel
++        val siteExtra = intent.getSerializableExtraCompat<SiteModel>(WordPress.SITE)
++        if (siteExtra == null) {
++            // start() always passes the site; a missing site means a broken
++            // launch, so close instead of crashing on the lateinit property.
++            finish()
++            return
++        }
++        site = siteExtra
 +        authorId = intent.getIntExtra(EXTRA_AUTHOR_ID, 0)
 +        authorName = intent.getStringExtra(EXTRA_AUTHOR_NAME).orEmpty()
 +        dayStartMillis = savedInstanceState?.getLong(STATE_DAY_START_MILLIS)
