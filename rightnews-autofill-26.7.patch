@@ -43,10 +43,10 @@ index 175a865..c7bad3e 100644
      }
  
 diff --git a/WordPress/src/main/AndroidManifest.xml b/WordPress/src/main/AndroidManifest.xml
-index 2c2cff1..bd2b9c1 100644
+index 2c2cff1..9f69504 100644
 --- a/WordPress/src/main/AndroidManifest.xml
 +++ b/WordPress/src/main/AndroidManifest.xml
-@@ -259,6 +259,18 @@
+@@ -259,6 +259,24 @@
              android:configChanges="orientation|screenSize"
              android:label="@string/account_settings"
              android:theme="@style/WordPress.NoActionBar" />
@@ -59,6 +59,12 @@ index 2c2cff1..bd2b9c1 100644
 +        <!-- Right News: Author Stats — per-author post list (wp-json) -->
 +        <activity
 +            android:name=".ui.mysite.cards.dashboard.authorstats.AuthorStatsPostsActivity"
++            android:configChanges="orientation|screenSize"
++            android:label="@string/author_stats_title"
++            android:theme="@style/WordPress.NoActionBar" />
++        <!-- Right News: Author Stats — all-authors page (wp-json) -->
++        <activity
++            android:name=".ui.mysite.cards.dashboard.authorstats.AuthorStatsAuthorsActivity"
 +            android:configChanges="orientation|screenSize"
 +            android:label="@string/author_stats_title"
 +            android:theme="@style/WordPress.NoActionBar" />
@@ -169,10 +175,18 @@ index c86cd26..31dd3ac 100644
              oldItem is BloggingPromptCardWithData && updatedItem is BloggingPromptCardWithData -> true
              oldItem is BloganuaryNudgeCardModel && updatedItem is BloganuaryNudgeCardModel -> true
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
-index b1bd48a..91ae9b5 100644
+index b1bd48a..34dc17b 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
-@@ -37,6 +37,8 @@ sealed class MySiteCardAndItem(open val type: Type) {
+@@ -21,6 +21,7 @@ import org.wordpress.android.ui.mysite.cards.dashboard.posts.PostCardType
+ import org.wordpress.android.ui.mysite.items.listitem.ListItemAction
+ import org.wordpress.android.ui.utils.ListItemInteraction
+ import org.wordpress.android.ui.utils.UiString
++import java.util.TimeZone
+ 
+ typealias PromptID = Int
+ typealias TagURL = String
+@@ -37,6 +38,8 @@ sealed class MySiteCardAndItem(open val type: Type) {
          ERROR_CARD,
          TODAYS_STATS_CARD_ERROR,
          TODAYS_STATS_CARD,
@@ -181,12 +195,16 @@ index b1bd48a..91ae9b5 100644
          POST_CARD_ERROR,
          POST_CARD_WITH_POST_ITEMS,
          BLOGGING_PROMPT_CARD,
-@@ -156,6 +158,29 @@ sealed class MySiteCardAndItem(open val type: Type) {
+@@ -156,6 +159,35 @@ sealed class MySiteCardAndItem(open val type: Type) {
              )
          }
  
-+        // Right News: Author Stats (wp-json) — today's published-post count
-+        // per author, rebuilt from the site's own public REST API.
++        // Right News: Author Stats (wp-json) — site-wide total published
++        // posts for today / this month / last month, plus the total for a
++        // selected day in the current month. Tapping the card opens the
++        // all-authors page; the date button opens a current-month-only
++        // past-only date picker. The site timezone and the picker's min/max
++        // ride along so the ViewHolder needs no site knowledge.
 +        sealed class AuthorStatsCard(
 +            override val type: Type
 +        ) : Card(type) {
@@ -197,47 +215,53 @@ index b1bd48a..91ae9b5 100644
 +
 +            data class AuthorStatsCardWithData(
 +                val title: UiString,
-+                val rows: List<AuthorRow>
-+            ) : AuthorStatsCard(type = Type.AUTHOR_STATS_CARD) {
-+                data class AuthorRow(
-+                    val authorId: Int,
-+                    val authorName: String,
-+                    val postCount: Int,
-+                    val onClick: () -> Unit = {}
-+                )
-+            }
++                val todayCount: Int,
++                val thisMonthCount: Int,
++                val lastMonthCount: Int,
++                val selectedDayMillis: Long,
++                val selectedDayCount: Int,
++                val timeZone: TimeZone,
++                val datePickerMinMillis: Long,
++                val datePickerMaxMillis: Long,
++                val onCardClick: () -> Unit = {},
++                val onDateSelected: (Long) -> Unit = {}
++            ) : AuthorStatsCard(type = Type.AUTHOR_STATS_CARD)
 +        }
 +
          sealed class PagesCard(
              override val type: Type,
          ) : Card(type) {
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt
-index 70e91a5..69e0dfe 100644
+index 70e91a5..76f9e6a 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteFragment.kt
-@@ -43,6 +43,7 @@ import org.wordpress.android.ui.main.WPMainActivity.OnScrollToTopListener
+@@ -43,6 +43,8 @@ import org.wordpress.android.ui.main.WPMainActivity.OnScrollToTopListener
  import org.wordpress.android.ui.main.jetpack.migration.JetpackMigrationActivity
  import org.wordpress.android.ui.main.utils.MeGravatarLoader
  import org.wordpress.android.ui.mysite.MySiteViewModel.State
++import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsAuthorsActivity
 +import org.wordpress.android.ui.mysite.cards.dashboard.authorstats.AuthorStatsPostsActivity
  import org.wordpress.android.ui.mysite.cards.dashboard.bloggingprompts.BloggingPromptsCardAnalyticsTracker
  import org.wordpress.android.ui.mysite.jetpackbadge.JetpackPoweredBottomSheetFragment
  import org.wordpress.android.ui.pages.SnackbarMessageHolder
-@@ -638,6 +639,9 @@ class MySiteFragment : Fragment(R.layout.my_site_fragment),
+@@ -638,6 +640,12 @@ class MySiteFragment : Fragment(R.layout.my_site_fragment),
              StatsLaunchedFrom.TODAY_STATS_CARD
          )
  
 +        is SiteNavigationAction.OpenAuthorStatsPosts ->
 +            AuthorStatsPostsActivity.start(requireActivity(), action.site, action.authorId, action.authorName)
 +
++        is SiteNavigationAction.OpenAuthorStatsAuthors ->
++            AuthorStatsAuthorsActivity.start(requireActivity(), action.site)
++
          is SiteNavigationAction.OpenExternalUrl ->
              ActivityLauncher.openUrlExternal(requireActivity(), action.url)
          is SiteNavigationAction.OpenUrlInWebView ->
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt
-index 0e10250..2975588 100644
+index 0e10250..f9405a9 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/SiteNavigationAction.kt
-@@ -52,6 +52,12 @@ sealed class SiteNavigationAction {
+@@ -52,6 +52,16 @@ sealed class SiteNavigationAction {
      data class EditDraftPost(val site: SiteModel, val postId: Int) : SiteNavigationAction()
      data class EditScheduledPost(val site: SiteModel, val postId: Int) : SiteNavigationAction()
      data class OpenStatsByDay(val site: SiteModel) : SiteNavigationAction()
@@ -246,6 +270,10 @@ index 0e10250..2975588 100644
 +        val site: SiteModel,
 +        val authorId: Int,
 +        val authorName: String
++    ) : SiteNavigationAction()
++    // Right News: Author Stats (wp-json) — open the all-authors page
++    data class OpenAuthorStatsAuthors(
++        val site: SiteModel
 +    ) : SiteNavigationAction()
      data class OpenExternalUrl(val url: String) : SiteNavigationAction()
      data class OpenUrlInWebView(val url: String) : SiteNavigationAction()
@@ -337,10 +365,10 @@ index 11a3bdb..84e57be 100644
          pagesCardViewModelSlice.clearValue()
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
 new file mode 100644
-index 0000000..ca0705e
+index 0000000..7b8c9b9
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,344 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import com.google.gson.JsonParser
@@ -400,6 +428,61 @@ index 0000000..ca0705e
 +        return after to before
 +    }
 +
++    /**
++     * Month bounds for the month containing [millis] in the site's timezone:
++     * 1st of the month 00:00:00 through the last day 23:59:59, as wp-json
++     * local datetimes. Same style as [dayBoundsIso].
++     */
++    fun monthBoundsIso(timezone: TimeZone, millis: Long): Pair<String, String> {
++        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
++        format.timeZone = timezone
++        val calendar = Calendar.getInstance(timezone)
++        calendar.timeInMillis = millis
++        calendar.set(Calendar.DAY_OF_MONTH, 1)
++        calendar.set(Calendar.HOUR_OF_DAY, 0)
++        calendar.set(Calendar.MINUTE, 0)
++        calendar.set(Calendar.SECOND, 0)
++        calendar.set(Calendar.MILLISECOND, 0)
++        val after = format.format(calendar.time)
++        calendar.add(Calendar.MONTH, 1)
++        calendar.add(Calendar.SECOND, -1)
++        val before = format.format(calendar.time)
++        return after to before
++    }
++
++    /**
++     * Bounds for the month before the month containing [millis], in the
++     * site's timezone — e.g. December -> November, January -> December of
++     * the previous year.
++     */
++    fun lastMonthBoundsIso(timezone: TimeZone, millis: Long): Pair<String, String> {
++        val calendar = Calendar.getInstance(timezone)
++        calendar.timeInMillis = millis
++        calendar.set(Calendar.DAY_OF_MONTH, 1)
++        calendar.set(Calendar.HOUR_OF_DAY, 0)
++        calendar.set(Calendar.MINUTE, 0)
++        calendar.set(Calendar.SECOND, 0)
++        calendar.set(Calendar.MILLISECOND, 0)
++        calendar.add(Calendar.MONTH, -1)
++        return monthBoundsIso(timezone, calendar.timeInMillis)
++    }
++
++    /**
++     * Start of the month containing [millis] (1st, 00:00:00) in the site's
++     * timezone, as epoch millis — the minDate for the current-month-only
++     * date pickers.
++     */
++    fun monthStartMillis(timezone: TimeZone, millis: Long): Long {
++        val calendar = Calendar.getInstance(timezone)
++        calendar.timeInMillis = millis
++        calendar.set(Calendar.DAY_OF_MONTH, 1)
++        calendar.set(Calendar.HOUR_OF_DAY, 0)
++        calendar.set(Calendar.MINUTE, 0)
++        calendar.set(Calendar.SECOND, 0)
++        calendar.set(Calendar.MILLISECOND, 0)
++        return calendar.timeInMillis
++    }
++
 +    fun usersUrl(apiBase: String): String {
 +        return "$apiBase/users?per_page=100&_fields=id,name"
 +    }
@@ -409,9 +492,15 @@ index 0000000..ca0705e
 +            "&author=$authorId&status=publish&per_page=1"
 +    }
 +
++    /** Site-wide total published posts in a period — no author filter, no posts downloaded. */
++    fun totalCountUrl(apiBase: String, after: String, before: String): String {
++        return "$apiBase/posts?after=${encode(after)}&before=${encode(before)}" +
++            "&status=publish&per_page=1"
++    }
++
 +    fun authorPostsUrl(apiBase: String, authorId: Int, after: String, before: String, page: Int): String {
 +        return "$apiBase/posts?author=$authorId&after=${encode(after)}&before=${encode(before)}" +
-+            "&status=publish&per_page=100&page=$page&_fields=id,title,date,link"
++            "&status=publish&per_page=100&page=$page&_fields=id,title,date,link,excerpt,content"
 +    }
 +
 +    /** Exact count from the X-WP-Total header (no posts are downloaded to count). */
@@ -437,7 +526,8 @@ index 0000000..ca0705e
 +    val id: Long,
 +    val titleRendered: String,
 +    val date: String,
-+    val link: String
++    val link: String,
++    val firstLine: String = ""
 +)
 +
 +data class AuthorStatsPostsPage(
@@ -491,6 +581,26 @@ index 0000000..ca0705e
 +        }
 +    }
 +
++    /** Site-wide total published posts in a period (no author filter). */
++    suspend fun fetchTotalPostCount(
++        apiBase: String,
++        after: String,
++        before: String
++    ): Result<Int> {
++        return withContext(Dispatchers.IO) {
++            runCatching {
++                val request = Request.Builder()
++                    .url(AuthorStatsApi.totalCountUrl(apiBase, after, before))
++                    .get()
++                    .build()
++                client.newCall(request).execute().use { response ->
++                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
++                    AuthorStatsApi.parseTotal(response.header("X-WP-Total"))
++                }
++            }
++        }
++    }
++
 +    suspend fun fetchAuthorPosts(
 +        apiBase: String,
 +        authorId: Int,
@@ -534,40 +644,419 @@ index 0000000..ca0705e
 +            val titleRendered = obj.getAsJsonObject("title")?.get("rendered")?.asString.orEmpty()
 +            val date = obj.get("date")?.asString.orEmpty()
 +            val link = obj.get("link")?.asString.orEmpty()
-+            posts.add(AuthorStatsPost(id, titleRendered, date, link))
++            val excerptRendered = obj.getAsJsonObject("excerpt")?.get("rendered")?.asString.orEmpty()
++            val contentRendered = obj.getAsJsonObject("content")?.get("rendered")?.asString.orEmpty()
++            posts.add(
++                AuthorStatsPost(
++                    id,
++                    titleRendered,
++                    date,
++                    link,
++                    firstLineFromHtml(excerptRendered, contentRendered)
++                )
++            )
 +        }
 +        return posts
++    }
++
++    /**
++     * First line of a post, from `excerpt.rendered`, falling back to the
++     * first line of `content.rendered` when the excerpt is empty. HTML is
++     * stripped with a plain regex/entity pass (no android.text.Html) so this
++     * stays unit-testable on the JVM.
++     */
++    internal fun firstLineFromHtml(excerptRendered: String, contentRendered: String): String {
++        val fromExcerpt = firstNonBlankLine(stripHtmlToText(excerptRendered))
++        if (fromExcerpt.isNotEmpty()) return fromExcerpt
++        return firstNonBlankLine(stripHtmlToText(contentRendered))
++    }
++
++    private fun stripHtmlToText(html: String): String {
++        if (html.isBlank()) return ""
++        var text = html
++        // Block breaks become line breaks so the "first line" is a real line.
++        text = text.replace(BR_TAG_REGEX, "\n")
++        text = text.replace(CLOSE_P_TAG_REGEX, "\n")
++        text = text.replace(OPEN_P_TAG_REGEX, "\n")
++        text = text.replace(HTML_TAG_REGEX, "")
++        text = text.replace("&nbsp;", " ")
++            .replace("&amp;", "&")
++            .replace("&lt;", "<")
++            .replace("&gt;", ">")
++            .replace("&quot;", "\"")
++            .replace("&#039;", "'")
++            .replace("&#39;", "'")
++            .replace("&#038;", "&")
++        text = NUMERIC_ENTITY_REGEX.replace(text) { match ->
++            val code = match.groupValues[1].toIntOrNull()
++            if (code != null) code.toChar().toString() else match.value
++        }
++        text = HEX_ENTITY_REGEX.replace(text) { match ->
++            val code = match.groupValues[1].toIntOrNull(16)
++            if (code != null) code.toChar().toString() else match.value
++        }
++        return text
++    }
++
++    private fun firstNonBlankLine(text: String): String {
++        return text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
 +    }
 +
 +    companion object {
 +        private const val CONNECT_TIMEOUT_SECONDS = 15L
 +        private const val READ_TIMEOUT_SECONDS = 30L
++        private val BR_TAG_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
++        private val CLOSE_P_TAG_REGEX = Regex("</p\\s*>", RegexOption.IGNORE_CASE)
++        private val OPEN_P_TAG_REGEX = Regex("<p(\\s[^>]*)?>", RegexOption.IGNORE_CASE)
++        private val HTML_TAG_REGEX = Regex("<[^>]+>")
++        private val NUMERIC_ENTITY_REGEX = Regex("&#(\\d+);")
++        private val HEX_ENTITY_REGEX = Regex("&#x([0-9a-fA-F]+);")
++    }
++}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsAuthorsActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsAuthorsActivity.kt
+new file mode 100644
+index 0000000..e3128ae
+--- /dev/null
++++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsAuthorsActivity.kt
+@@ -0,0 +1,308 @@
++package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
++
++import android.app.DatePickerDialog
++import android.content.Context
++import android.content.Intent
++import android.os.Bundle
++import android.view.LayoutInflater
++import android.view.MenuItem
++import android.view.ViewGroup
++import androidx.appcompat.app.ActionBar
++import androidx.core.view.isVisible
++import androidx.lifecycle.lifecycleScope
++import androidx.recyclerview.widget.LinearLayoutManager
++import androidx.recyclerview.widget.RecyclerView
++import dagger.hilt.android.AndroidEntryPoint
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.launch
++import org.wordpress.android.R
++import org.wordpress.android.WordPress
++import org.wordpress.android.databinding.AuthorStatsAuthorsActivityBinding
++import org.wordpress.android.databinding.MySiteAuthorStatsRowBinding
++import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.fluxc.utils.SiteUtils
++import org.wordpress.android.ui.main.BaseAppCompatActivity
++import org.wordpress.android.util.extensions.getSerializableExtraCompat
++import java.text.SimpleDateFormat
++import java.util.Calendar
++import java.util.Locale
++import java.util.TimeZone
++import javax.inject.Inject
++
++/**
++ * Right News: all authors' published-post status for a day, from the site's
++ * own public wp-json API (same source as the Author Stats card). The header
++ * shows the site-wide totals for today, this month and last month; the date
++ * button opens a current-month-only past-only picker (default today) and
++ * changing it reloads the per-author counts for that day. Authors with zero
++ * posts on the day are left out. Tapping an author opens their post list
++ * for the selected day. Any failure shows the error view with Retry, never
++ * a crash.
++ */
++@AndroidEntryPoint
++class AuthorStatsAuthorsActivity : BaseAppCompatActivity() {
++    @Inject
++    lateinit var repository: AuthorStatsRepository
++
++    private lateinit var binding: AuthorStatsAuthorsActivityBinding
++    private lateinit var site: SiteModel
++    private var dayStartMillis: Long = 0L
++    private var loadJob: Job? = null
++
++    private val adapter = AuthorStatsAuthorsAdapter { author -> onAuthorClick(author) }
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        binding = AuthorStatsAuthorsActivityBinding.inflate(layoutInflater)
++        setContentView(binding.root)
++        setSupportActionBar(binding.toolbarMain)
++        val actionBar: ActionBar? = supportActionBar
++        if (actionBar != null) {
++            actionBar.setHomeButtonEnabled(true)
++            actionBar.setDisplayHomeAsUpEnabled(true)
++        }
++        val siteExtra = intent.getSerializableExtraCompat<SiteModel>(WordPress.SITE)
++        if (siteExtra == null) {
++            // start() always passes the site; a missing site means a broken
++            // launch, so close instead of crashing on the lateinit property.
++            finish()
++            return
++        }
++        site = siteExtra
++        dayStartMillis = savedInstanceState?.getLong(STATE_DAY_START_MILLIS)
++            ?: System.currentTimeMillis()
++        actionBar?.title = getString(R.string.author_stats_title)
++        binding.authorStatsAuthorsList.layoutManager = LinearLayoutManager(this)
++        binding.authorStatsAuthorsList.adapter = adapter
++        binding.authorStatsDateButton.setOnClickListener { showDatePicker() }
++        binding.authorStatsErrorRetry.setOnClickListener { loadStats() }
++        updateDateButton()
++        loadStats()
++    }
++
++    override fun onSaveInstanceState(outState: Bundle) {
++        super.onSaveInstanceState(outState)
++        outState.putLong(STATE_DAY_START_MILLIS, dayStartMillis)
++    }
++
++    override fun onOptionsItemSelected(item: MenuItem): Boolean {
++        if (item.itemId == android.R.id.home) {
++            onBackPressedDispatcher.onBackPressed()
++            return true
++        }
++        return super.onOptionsItemSelected(item)
++    }
++
++    private fun showDatePicker() {
++        val timezone = siteTimezone()
++        val calendar = Calendar.getInstance(timezone)
++        calendar.timeInMillis = dayStartMillis
++        val dialog = DatePickerDialog(
++            this,
++            { _, year, month, day ->
++                val picked = Calendar.getInstance(timezone)
++                picked.set(year, month, day, 0, 0, 0)
++                picked.set(Calendar.MILLISECOND, 0)
++                dayStartMillis = picked.timeInMillis
++                updateDateButton()
++                loadStats()
++            },
++            calendar.get(Calendar.YEAR),
++            calendar.get(Calendar.MONTH),
++            calendar.get(Calendar.DAY_OF_MONTH)
++        )
++        // Current month only, past only: 1st of this month through today.
++        dialog.datePicker.minDate = AuthorStatsApi.monthStartMillis(timezone, System.currentTimeMillis())
++        dialog.datePicker.maxDate = System.currentTimeMillis()
++        dialog.show()
++    }
++
++    private fun updateDateButton() {
++        val timezone = siteTimezone()
++        binding.authorStatsDateButton.text = if (isToday()) {
++            getString(R.string.author_stats_today)
++        } else {
++            val dayFormat = SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault())
++            dayFormat.timeZone = timezone
++            dayFormat.format(dayStartMillis)
++        }
++    }
++
++    private fun isToday(): Boolean {
++        val timezone = siteTimezone()
++        val today = Calendar.getInstance(timezone)
++        val viewed = Calendar.getInstance(timezone)
++        viewed.timeInMillis = dayStartMillis
++        return today.get(Calendar.YEAR) == viewed.get(Calendar.YEAR) &&
++            today.get(Calendar.DAY_OF_YEAR) == viewed.get(Calendar.DAY_OF_YEAR)
++    }
++
++    private fun loadStats() {
++        loadJob?.cancel()
++        showLoading()
++        loadJob = lifecycleScope.launch {
++            val apiBase = AuthorStatsApi.buildApiBase(site.url)
++            if (apiBase == null) {
++                showError()
++                return@launch
++            }
++            val timezone = siteTimezone()
++            val now = System.currentTimeMillis()
++            val (todayAfter, todayBefore) = AuthorStatsApi.dayBoundsIso(timezone, now)
++            val (monthAfter, monthBefore) = AuthorStatsApi.monthBoundsIso(timezone, now)
++            val (lastMonthAfter, lastMonthBefore) = AuthorStatsApi.lastMonthBoundsIso(timezone, now)
++            val (selectedAfter, selectedBefore) = AuthorStatsApi.dayBoundsIso(timezone, dayStartMillis)
++            val totals = try {
++                coroutineScope {
++                    listOf(
++                        async {
++                            repository.fetchTotalPostCount(apiBase, todayAfter, todayBefore)
++                                .getOrThrow()
++                        },
++                        async {
++                            repository.fetchTotalPostCount(apiBase, monthAfter, monthBefore)
++                                .getOrThrow()
++                        },
++                        async {
++                            repository.fetchTotalPostCount(apiBase, lastMonthAfter, lastMonthBefore)
++                                .getOrThrow()
++                        }
++                    ).awaitAll()
++                }
++            } catch (e: Exception) {
++                showError()
++                return@launch
++            }
++            binding.authorStatsTodayCount.text = totals[0].toString()
++            binding.authorStatsThisMonthCount.text = totals[1].toString()
++            binding.authorStatsLastMonthCount.text = totals[2].toString()
++            val authors = repository.fetchAuthors(apiBase).getOrElse {
++                showError()
++                return@launch
++            }
++            val rows = try {
++                coroutineScope {
++                    authors.map { author ->
++                        async {
++                            val count = repository.fetchAuthorPostCount(
++                                apiBase,
++                                author.id,
++                                selectedAfter,
++                                selectedBefore
++                            ).getOrThrow()
++                            AuthorStatsAuthorRow(author.id, author.name, count)
++                        }
++                    }.awaitAll()
++                }
++            } catch (e: Exception) {
++                showError()
++                return@launch
++            }
++            val visibleRows = rows.filter { it.postCount > 0 }.sortedByDescending { it.postCount }
++            if (visibleRows.isEmpty()) {
++                showEmpty()
++            } else {
++                showAuthors(visibleRows)
++            }
++        }
++    }
++
++    private fun onAuthorClick(author: AuthorStatsAuthorRow) {
++        AuthorStatsPostsActivity.start(
++            this,
++            site,
++            author.authorId,
++            author.authorName,
++            dayStartMillis
++        )
++    }
++
++    private fun showLoading() = with(binding) {
++        authorStatsLoading.isVisible = true
++        authorStatsAuthorsList.isVisible = false
++        authorStatsErrorView.isVisible = false
++        authorStatsEmptyView.isVisible = false
++    }
++
++    private fun showAuthors(rows: List<AuthorStatsAuthorRow>) = with(binding) {
++        adapter.submitList(rows)
++        authorStatsLoading.isVisible = false
++        authorStatsAuthorsList.isVisible = true
++        authorStatsErrorView.isVisible = false
++        authorStatsEmptyView.isVisible = false
++    }
++
++    private fun showEmpty() = with(binding) {
++        authorStatsLoading.isVisible = false
++        authorStatsAuthorsList.isVisible = false
++        authorStatsErrorView.isVisible = false
++        authorStatsEmptyView.isVisible = true
++    }
++
++    private fun showError() = with(binding) {
++        authorStatsLoading.isVisible = false
++        authorStatsAuthorsList.isVisible = false
++        authorStatsErrorView.isVisible = true
++        authorStatsEmptyView.isVisible = false
++    }
++
++    private fun siteTimezone(): TimeZone = SiteUtils.getNormalizedTimezone(site.timezone)
++
++    companion object {
++        private const val STATE_DAY_START_MILLIS = "author_stats_day_start_millis"
++
++        fun start(context: Context, site: SiteModel) {
++            val intent = Intent(context, AuthorStatsAuthorsActivity::class.java)
++            intent.putExtra(WordPress.SITE, site)
++            context.startActivity(intent)
++        }
++    }
++
++    private data class AuthorStatsAuthorRow(
++        val authorId: Int,
++        val authorName: String,
++        val postCount: Int
++    )
++
++    private inner class AuthorStatsAuthorsAdapter(
++        private val onAuthorClick: (AuthorStatsAuthorRow) -> Unit
++    ) : RecyclerView.Adapter<AuthorStatsAuthorsAdapter.ViewHolder>() {
++        private val rows = mutableListOf<AuthorStatsAuthorRow>()
++
++        fun submitList(newRows: List<AuthorStatsAuthorRow>) {
++            rows.clear()
++            rows.addAll(newRows)
++            notifyDataSetChanged()
++        }
++
++        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
++            val binding = MySiteAuthorStatsRowBinding.inflate(
++                LayoutInflater.from(parent.context),
++                parent,
++                false
++            )
++            return ViewHolder(binding)
++        }
++
++        override fun onBindViewHolder(holder: ViewHolder, position: Int) {
++            holder.bind(rows[position])
++        }
++
++        override fun getItemCount(): Int {
++            return rows.size
++        }
++
++        inner class ViewHolder(
++            private val binding: MySiteAuthorStatsRowBinding
++        ) : RecyclerView.ViewHolder(binding.root) {
++            fun bind(row: AuthorStatsAuthorRow) {
++                binding.authorStatsRowName.text = row.authorName
++                binding.authorStatsRowCount.text = row.postCount.toString()
++                binding.root.setOnClickListener { onAuthorClick(row) }
++            }
++        }
 +    }
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt
 new file mode 100644
-index 0000000..e894128
+index 0000000..7455cc6
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,96 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
-+import android.view.LayoutInflater
++import android.app.DatePickerDialog
 +import android.view.ViewGroup
 +import androidx.core.view.isVisible
++import org.wordpress.android.R
 +import org.wordpress.android.databinding.MySiteAuthorStatsCardBinding
 +import org.wordpress.android.databinding.MySiteAuthorStatsErrorCardBinding
-+import org.wordpress.android.databinding.MySiteAuthorStatsRowBinding
 +import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.AuthorStatsCardWithData
 +import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.Error
 +import org.wordpress.android.ui.mysite.MySiteCardAndItemViewHolder
 +import org.wordpress.android.ui.utils.UiHelpers
 +import org.wordpress.android.util.extensions.viewBinding
++import java.text.SimpleDateFormat
++import java.util.Calendar
++import java.util.Locale
++import java.util.TimeZone
 +
 +/**
-+ * Right News: Author Stats card — one row per author (name + today's
-+ * published-post count), highest first. Tapping a row opens that author's
-+ * posts for the day.
++ * Right News: Author Stats card — site-wide total published posts for
++ * today, this month and last month, plus a date button for the selected
++ * day's total. Tapping the card opens the all-authors page; tapping the
++ * date button opens a current-month-only past-only date picker (the button
++ * consumes the tap, so it never triggers the card tap).
 + */
 +class AuthorStatsCardViewHolder(
 +    parent: ViewGroup,
@@ -577,18 +1066,55 @@ index 0000000..e894128
 +) {
 +    fun bind(card: AuthorStatsCardWithData) = with(binding) {
 +        uiHelpers.setTextOrHide(mySiteToolbar.mySiteCardToolbarTitle, card.title)
-+        authorRowsContainer.removeAllViews()
-+        authorStatsEmptyMessage.isVisible = card.rows.isEmpty()
-+        card.rows.forEach { row ->
-+            val rowBinding = MySiteAuthorStatsRowBinding.inflate(
-+                LayoutInflater.from(authorRowsContainer.context),
-+                authorRowsContainer,
-+                true
-+            )
-+            rowBinding.authorStatsRowName.text = row.authorName
-+            rowBinding.authorStatsRowCount.text = row.postCount.toString()
-+            rowBinding.root.setOnClickListener { row.onClick() }
++        authorStatsTodayCount.text = card.todayCount.toString()
++        authorStatsThisMonthCount.text = card.thisMonthCount.toString()
++        authorStatsLastMonthCount.text = card.lastMonthCount.toString()
++        authorStatsDateButton.text = dateButtonText(card)
++        // The selected day is today by default, and its total is already the
++        // "Today" row — show the extra row only for another picked day.
++        authorStatsSelectedDayCount.isVisible = !isToday(card.selectedDayMillis, card.timeZone)
++        authorStatsSelectedDayCount.text = card.selectedDayCount.toString()
++        authorStatsDateButton.setOnClickListener { showDatePicker(card) }
++        root.setOnClickListener { card.onCardClick() }
++    }
++
++    private fun showDatePicker(card: AuthorStatsCardWithData) {
++        val calendar = Calendar.getInstance(card.timeZone)
++        calendar.timeInMillis = card.selectedDayMillis
++        val dialog = DatePickerDialog(
++            itemView.context,
++            { _, year, month, day ->
++                val picked = Calendar.getInstance(card.timeZone)
++                picked.set(year, month, day, 0, 0, 0)
++                picked.set(Calendar.MILLISECOND, 0)
++                card.onDateSelected(picked.timeInMillis)
++            },
++            calendar.get(Calendar.YEAR),
++            calendar.get(Calendar.MONTH),
++            calendar.get(Calendar.DAY_OF_MONTH)
++        )
++        // Current month only, past only: 1st of this month through today.
++        dialog.datePicker.minDate = card.datePickerMinMillis
++        dialog.datePicker.maxDate = card.datePickerMaxMillis
++        dialog.show()
++    }
++
++    private fun dateButtonText(card: AuthorStatsCardWithData): String {
++        return if (isToday(card.selectedDayMillis, card.timeZone)) {
++            itemView.context.getString(R.string.author_stats_today)
++        } else {
++            val dayFormat = SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault())
++            dayFormat.timeZone = card.timeZone
++            dayFormat.format(card.selectedDayMillis)
 +        }
++    }
++
++    private fun isToday(millis: Long, timezone: TimeZone): Boolean {
++        val today = Calendar.getInstance(timezone)
++        val viewed = Calendar.getInstance(timezone)
++        viewed.timeInMillis = millis
++        return today.get(Calendar.YEAR) == viewed.get(Calendar.YEAR) &&
++            today.get(Calendar.DAY_OF_YEAR) == viewed.get(Calendar.DAY_OF_YEAR)
 +    }
 +}
 +
@@ -605,10 +1131,10 @@ index 0000000..e894128
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewModelSlice.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewModelSlice.kt
 new file mode 100644
-index 0000000..86c1bf5
+index 0000000..82660b3
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewModelSlice.kt
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,135 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import androidx.lifecycle.LiveData
@@ -626,7 +1152,6 @@ index 0000000..86c1bf5
 +import org.wordpress.android.modules.BG_THREAD
 +import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard
 +import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.AuthorStatsCardWithData
-+import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard.AuthorStatsCardWithData.AuthorRow
 +import org.wordpress.android.ui.mysite.SiteNavigationAction
 +import org.wordpress.android.ui.utils.ListItemInteraction
 +import org.wordpress.android.ui.utils.UiString
@@ -636,10 +1161,11 @@ index 0000000..86c1bf5
 +
 +/**
 + * Right News: Author Stats card on the My Site home tab, right below Today's
-+ * Stats. Today's published-post count per author, from the site's own public
-+ * wp-json API (see [AuthorStatsApi]) — no WordPress.com login.
-+ * Authors with zero posts today are left out; any failure shows the error
-+ * card with Retry, never a crash.
++ * Stats. Site-wide total published posts for today, this month and last
++ * month, plus the total for a selected day in the current month, from the
++ * site's own public wp-json API (see [AuthorStatsApi]) — no WordPress.com
++ * login. Tapping the card opens the all-authors page; any failure shows the
++ * error card with Retry, never a crash.
 + */
 +class AuthorStatsCardViewModelSlice @Inject constructor(
 +    @param:Named(BG_THREAD) private val bgDispatcher: CoroutineDispatcher,
@@ -649,6 +1175,7 @@ index 0000000..86c1bf5
 +
 +    private var buildJob: Job? = null
 +    private var lastSite: SiteModel? = null
++    private var selectedDayMillis: Long = System.currentTimeMillis()
 +
 +    private val _uiModel = MutableLiveData<AuthorStatsCard?>()
 +    val uiModel = _uiModel as LiveData<AuthorStatsCard?>
@@ -673,37 +1200,58 @@ index 0000000..86c1bf5
 +        // so a domain change is followed automatically.
 +        val apiBase = AuthorStatsApi.buildApiBase(site.url) ?: return errorCard()
 +        val timezone = SiteUtils.getNormalizedTimezone(site.timezone)
-+        val (after, before) = AuthorStatsApi.dayBoundsIso(timezone, System.currentTimeMillis())
-+        val authors = repository.fetchAuthors(apiBase).getOrElse { return errorCard() }
-+        val rows = try {
++        val now = System.currentTimeMillis()
++        val (todayAfter, todayBefore) = AuthorStatsApi.dayBoundsIso(timezone, now)
++        val (monthAfter, monthBefore) = AuthorStatsApi.monthBoundsIso(timezone, now)
++        val (lastMonthAfter, lastMonthBefore) = AuthorStatsApi.lastMonthBoundsIso(timezone, now)
++        val (selectedAfter, selectedBefore) = AuthorStatsApi.dayBoundsIso(timezone, selectedDayMillis)
++        // The four totals are independent header-only counts — fetch in parallel.
++        val counts = try {
 +            coroutineScope {
-+                authors.map { author ->
++                listOf(
 +                    async {
-+                        val count = repository.fetchAuthorPostCount(apiBase, author.id, after, before)
++                        repository.fetchTotalPostCount(apiBase, todayAfter, todayBefore).getOrThrow()
++                    },
++                    async {
++                        repository.fetchTotalPostCount(apiBase, monthAfter, monthBefore).getOrThrow()
++                    },
++                    async {
++                        repository.fetchTotalPostCount(apiBase, lastMonthAfter, lastMonthBefore)
 +                            .getOrThrow()
-+                        AuthorRow(author.id, author.name, count)
++                    },
++                    async {
++                        repository.fetchTotalPostCount(apiBase, selectedAfter, selectedBefore)
++                            .getOrThrow()
 +                    }
-+                }.awaitAll()
++                ).awaitAll()
 +            }
 +        } catch (e: Exception) {
 +            return errorCard()
 +        }
-+        val todayRows = rows
-+            .filter { it.postCount > 0 }
-+            .sortedByDescending { it.postCount }
-+            .map { row ->
-+                row.copy(onClick = { onAuthorClick(site, row.authorId, row.authorName) })
-+            }
 +        return AuthorStatsCardWithData(
 +            title = UiString.UiStringRes(R.string.author_stats_title),
-+            rows = todayRows
++            todayCount = counts[0],
++            thisMonthCount = counts[1],
++            lastMonthCount = counts[2],
++            selectedDayMillis = selectedDayMillis,
++            selectedDayCount = counts[3],
++            timeZone = timezone,
++            datePickerMinMillis = AuthorStatsApi.monthStartMillis(timezone, now),
++            datePickerMaxMillis = now,
++            onCardClick = { onCardClick(site) },
++            onDateSelected = { millis -> onDateSelected(millis) }
 +        )
 +    }
 +
-+    private fun onAuthorClick(site: SiteModel, authorId: Int, authorName: String) {
++    private fun onCardClick(site: SiteModel) {
 +        _onNavigation.postValue(
-+            Event(SiteNavigationAction.OpenAuthorStatsPosts(site, authorId, authorName))
++            Event(SiteNavigationAction.OpenAuthorStatsAuthors(site))
 +        )
++    }
++
++    private fun onDateSelected(millis: Long) {
++        selectedDayMillis = millis
++        lastSite?.let { buildCard(it) }
 +    }
 +
 +    private fun errorCard(): AuthorStatsCard.Error {
@@ -724,10 +1272,10 @@ index 0000000..86c1bf5
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsPostsActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsPostsActivity.kt
 new file mode 100644
-index 0000000..3074343
+index 0000000..b98b9a1
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsPostsActivity.kt
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,335 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import android.app.DatePickerDialog
@@ -984,11 +1532,21 @@ index 0000000..3074343
 +        private const val ENABLED_ALPHA = 1.0f
 +
 +        fun start(context: Context, site: SiteModel, authorId: Int, authorName: String) {
++            start(context, site, authorId, authorName, System.currentTimeMillis())
++        }
++
++        fun start(
++            context: Context,
++            site: SiteModel,
++            authorId: Int,
++            authorName: String,
++            dayStartMillis: Long
++        ) {
 +            val intent = Intent(context, AuthorStatsPostsActivity::class.java)
 +            intent.putExtra(WordPress.SITE, site)
 +            intent.putExtra(EXTRA_AUTHOR_ID, authorId)
 +            intent.putExtra(EXTRA_AUTHOR_NAME, authorName)
-+            intent.putExtra(EXTRA_DAY_START_MILLIS, System.currentTimeMillis())
++            intent.putExtra(EXTRA_DAY_START_MILLIS, dayStartMillis)
 +            context.startActivity(intent)
 +        }
 +    }
@@ -1030,6 +1588,8 @@ index 0000000..3074343
 +                    post.titleRendered,
 +                    Html.FROM_HTML_MODE_LEGACY
 +                ).toString().trim()
++                binding.authorStatsPostFirstLine.text = post.firstLine
++                binding.authorStatsPostFirstLine.isVisible = post.firstLine.isNotEmpty()
 +                binding.authorStatsPostTime.text = formatPostTime(post.date)
 +                binding.root.setOnClickListener { onPostClick(post) }
 +            }
@@ -2451,12 +3011,187 @@ index 0000000..a8a9301
 +      android:fillColor="@color/on_surface_disabled_selector"
 +      android:pathData="M14.5,13.8C13.4,13.8 12.4,14.5 12.1,15.6H4V17H12.1C12.4,18 13.4,18.8 14.5,18.8C15.6,18.8 16.6,18.1 16.9,17H20V15.5H16.9C16.6,14.5 15.6,13.8 14.5,13.8ZM11.9,7C11.6,6 10.6,5.2 9.5,5.2C8.4,5.2 7.4,6 7.1,7H4V8.5H7.1C7.4,9.5 8.4,10.3 9.5,10.3C10.6,10.3 11.6,9.6 11.9,8.5H20V7H11.9Z"/>
 +</vector>
+diff --git a/WordPress/src/main/res/layout/author_stats_authors_activity.xml b/WordPress/src/main/res/layout/author_stats_authors_activity.xml
+new file mode 100644
+index 0000000..afeca38
+--- /dev/null
++++ b/WordPress/src/main/res/layout/author_stats_authors_activity.xml
+@@ -0,0 +1,169 @@
++<?xml version="1.0" encoding="utf-8"?>
++<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    xmlns:tools="http://schemas.android.com/tools"
++    android:id="@+id/coordinator_layout"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent">
++
++    <com.google.android.material.appbar.AppBarLayout
++        android:id="@+id/appbar_main"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content">
++
++        <com.google.android.material.appbar.MaterialToolbar
++            android:id="@+id/toolbar_main"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            app:theme="@style/WordPress.ActionBar" />
++
++    </com.google.android.material.appbar.AppBarLayout>
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:orientation="vertical"
++        app:layout_behavior="@string/appbar_scrolling_view_behavior">
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:orientation="vertical"
++            android:paddingBottom="@dimen/margin_small"
++            android:paddingEnd="@dimen/margin_extra_large"
++            android:paddingStart="@dimen/margin_extra_large"
++            android:paddingTop="@dimen/margin_small">
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="horizontal"
++                android:paddingBottom="@dimen/margin_medium"
++                android:paddingTop="@dimen/margin_medium">
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_weight="1"
++                    android:text="@string/author_stats_today"
++                    android:textAppearance="?attr/textAppearanceBody1" />
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/author_stats_today_count"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:textAppearance="?attr/textAppearanceBody1"
++                    android:textStyle="bold"
++                    tools:text="77" />
++
++            </LinearLayout>
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="horizontal"
++                android:paddingBottom="@dimen/margin_medium"
++                android:paddingTop="@dimen/margin_medium">
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_weight="1"
++                    android:text="@string/author_stats_this_month"
++                    android:textAppearance="?attr/textAppearanceBody1" />
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/author_stats_this_month_count"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:textAppearance="?attr/textAppearanceBody1"
++                    android:textStyle="bold"
++                    tools:text="412" />
++
++            </LinearLayout>
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="horizontal"
++                android:paddingBottom="@dimen/margin_medium"
++                android:paddingTop="@dimen/margin_medium">
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_weight="1"
++                    android:text="@string/author_stats_last_month"
++                    android:textAppearance="?attr/textAppearanceBody1" />
++
++                <com.google.android.material.textview.MaterialTextView
++                    android:id="@+id/author_stats_last_month_count"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:textAppearance="?attr/textAppearanceBody1"
++                    android:textStyle="bold"
++                    tools:text="380" />
++
++            </LinearLayout>
++
++            <com.google.android.material.button.MaterialButton
++                android:id="@+id/author_stats_date_button"
++                style="@style/Widget.MaterialComponents.Button.TextButton"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:text="@string/author_stats_today" />
++
++        </LinearLayout>
++
++        <ProgressBar
++            android:id="@+id/author_stats_loading"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center"
++            android:visibility="gone" />
++
++        <androidx.recyclerview.widget.RecyclerView
++            android:id="@+id/author_stats_authors_list"
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_weight="1" />
++
++        <LinearLayout
++            android:id="@+id/author_stats_error_view"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:gravity="center"
++            android:orientation="vertical"
++            android:padding="@dimen/margin_extra_large"
++            android:visibility="gone">
++
++            <com.google.android.material.textview.MaterialTextView
++                android:id="@+id/author_stats_error_message"
++                style="@style/MySiteErrorCardSubtitle"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/author_stats_error_loading_posts" />
++
++            <com.google.android.material.button.MaterialButton
++                android:id="@+id/author_stats_error_retry"
++                style="@style/MySiteErrorCardRetry"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="@dimen/margin_extra_medium_large"
++                android:text="@string/retry" />
++
++        </LinearLayout>
++
++        <com.google.android.material.textview.MaterialTextView
++            android:id="@+id/author_stats_empty_view"
++            style="@style/MySiteErrorCardSubtitle"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:gravity="center"
++            android:padding="@dimen/margin_extra_large"
++            android:text="@string/author_stats_no_posts_day"
++            android:visibility="gone" />
++
++    </LinearLayout>
++
++</androidx.coordinatorlayout.widget.CoordinatorLayout>
 diff --git a/WordPress/src/main/res/layout/author_stats_post_row.xml b/WordPress/src/main/res/layout/author_stats_post_row.xml
 new file mode 100644
-index 0000000..dc72eec
+index 0000000..cbd8ef9
 --- /dev/null
 +++ b/WordPress/src/main/res/layout/author_stats_post_row.xml
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,38 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:tools="http://schemas.android.com/tools"
@@ -2477,6 +3212,15 @@ index 0000000..dc72eec
 +        android:layout_height="wrap_content"
 +        android:textAppearance="?attr/textAppearanceBody1"
 +        tools:text="Shimla me barfbari se paryatak khush" />
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/author_stats_post_first_line"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:ellipsize="end"
++        android:maxLines="2"
++        android:textAppearance="?attr/textAppearanceBody2"
++        tools:text="Shimla me barfbari ke baad paryatak khushi se jhoom uthe." />
 +
 +    <com.google.android.material.textview.MaterialTextView
 +        android:id="@+id/author_stats_post_time"
@@ -3050,17 +3794,18 @@ index 95b328b..ec1f030 100644
                  android:layout_width="match_parent"
 diff --git a/WordPress/src/main/res/layout/my_site_author_stats_card.xml b/WordPress/src/main/res/layout/my_site_author_stats_card.xml
 new file mode 100644
-index 0000000..2612cec
+index 0000000..369b483
 --- /dev/null
 +++ b/WordPress/src/main/res/layout/my_site_author_stats_card.xml
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,136 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:app="http://schemas.android.com/apk/res-auto"
 +    xmlns:tools="http://schemas.android.com/tools"
 +    style="@style/WordPress.CardView.Unelevated"
 +    android:layout_width="match_parent"
-+    android:layout_height="wrap_content">
++    android:layout_height="wrap_content"
++    android:foreground="?attr/selectableItemBackground">
 +
 +    <LinearLayout
 +        android:layout_width="match_parent"
@@ -3074,23 +3819,113 @@ index 0000000..2612cec
 +            android:layout_height="wrap_content" />
 +
 +        <LinearLayout
-+            android:id="@+id/author_rows_container"
 +            android:layout_width="match_parent"
 +            android:layout_height="wrap_content"
-+            android:orientation="vertical" />
++            android:orientation="horizontal"
++            android:paddingBottom="@dimen/margin_medium"
++            android:paddingEnd="@dimen/margin_extra_large"
++            android:paddingStart="@dimen/margin_extra_large"
++            android:paddingTop="@dimen/margin_medium">
 +
-+        <com.google.android.material.textview.MaterialTextView
-+            android:id="@+id/author_stats_empty_message"
-+            style="@style/MySiteErrorCardSubtitle"
++            <com.google.android.material.textview.MaterialTextView
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:text="@string/author_stats_today"
++                android:textAppearance="?attr/textAppearanceBody1" />
++
++            <com.google.android.material.textview.MaterialTextView
++                android:id="@+id/author_stats_today_count"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:textAppearance="?attr/textAppearanceBody1"
++                android:textStyle="bold"
++                tools:text="77" />
++
++        </LinearLayout>
++
++        <LinearLayout
 +            android:layout_width="match_parent"
 +            android:layout_height="wrap_content"
-+            android:paddingBottom="@dimen/margin_extra_extra_large"
-+            android:paddingEnd="@dimen/margin_extra_extra_large"
-+            android:paddingStart="@dimen/margin_extra_extra_large"
-+            android:paddingTop="@dimen/margin_extra_medium_large"
-+            android:text="@string/author_stats_no_posts_today"
-+            android:visibility="gone"
-+            tools:visibility="visible" />
++            android:orientation="horizontal"
++            android:paddingBottom="@dimen/margin_medium"
++            android:paddingEnd="@dimen/margin_extra_large"
++            android:paddingStart="@dimen/margin_extra_large"
++            android:paddingTop="@dimen/margin_medium">
++
++            <com.google.android.material.textview.MaterialTextView
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:text="@string/author_stats_this_month"
++                android:textAppearance="?attr/textAppearanceBody1" />
++
++            <com.google.android.material.textview.MaterialTextView
++                android:id="@+id/author_stats_this_month_count"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:textAppearance="?attr/textAppearanceBody1"
++                android:textStyle="bold"
++                tools:text="412" />
++
++        </LinearLayout>
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:orientation="horizontal"
++            android:paddingBottom="@dimen/margin_medium"
++            android:paddingEnd="@dimen/margin_extra_large"
++            android:paddingStart="@dimen/margin_extra_large"
++            android:paddingTop="@dimen/margin_medium">
++
++            <com.google.android.material.textview.MaterialTextView
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:text="@string/author_stats_last_month"
++                android:textAppearance="?attr/textAppearanceBody1" />
++
++            <com.google.android.material.textview.MaterialTextView
++                android:id="@+id/author_stats_last_month_count"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:textAppearance="?attr/textAppearanceBody1"
++                android:textStyle="bold"
++                tools:text="380" />
++
++        </LinearLayout>
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingBottom="@dimen/margin_medium"
++            android:paddingEnd="@dimen/margin_extra_large"
++            android:paddingStart="@dimen/margin_extra_large"
++            android:paddingTop="@dimen/margin_medium">
++
++            <com.google.android.material.button.MaterialButton
++                android:id="@+id/author_stats_date_button"
++                style="@style/Widget.MaterialComponents.Button.TextButton"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:gravity="start|center_vertical"
++                android:text="@string/author_stats_today" />
++
++            <com.google.android.material.textview.MaterialTextView
++                android:id="@+id/author_stats_selected_day_count"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:textAppearance="?attr/textAppearanceBody1"
++                android:textStyle="bold"
++                android:visibility="gone"
++                tools:text="12"
++                tools:visibility="visible" />
++
++        </LinearLayout>
 +
 +        <Space
 +            android:layout_width="match_parent"
@@ -3283,10 +4118,10 @@ index 160d404..a98731c 100644
 +
  </menu>
 diff --git a/WordPress/src/main/res/values/strings.xml b/WordPress/src/main/res/values/strings.xml
-index 443a5b8..5f43310 100644
+index 443a5b8..7461a0c 100644
 --- a/WordPress/src/main/res/values/strings.xml
 +++ b/WordPress/src/main/res/values/strings.xml
-@@ -2713,6 +2713,26 @@
+@@ -2713,6 +2713,27 @@
      <!--Me-->
      <string name="me_profile_photo">Profile Photo</string>
      <string name="me_btn_app_settings">App Settings</string>
@@ -3303,11 +4138,12 @@ index 443a5b8..5f43310 100644
 +    <string name="author_stats_title">Author Stats</string>
 +    <string name="author_stats_error_title">Couldn\'t load author stats</string>
 +    <string name="author_stats_error_subtitle">Check your connection and try again.</string>
-+    <string name="author_stats_no_posts_today">No posts published today yet</string>
 +    <string name="author_stats_no_posts_day">No posts on this day</string>
 +    <string name="author_stats_error_loading_posts">Couldn\'t load posts</string>
 +    <string name="author_stats_post_not_found">Post not found</string>
 +    <string name="author_stats_today">Today</string>
++    <string name="author_stats_this_month">This Month</string>
++    <string name="author_stats_last_month">Last Month</string>
 +    <string name="author_stats_prev_day">Previous day</string>
 +    <string name="author_stats_next_day">Next day</string>
      <string name="me_btn_experimental_features">Experimental Features</string>
@@ -3353,10 +4189,10 @@ index a53d61c..76b9864 100644
              preferenceUtilsWrapper,
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt
 new file mode 100644
-index 0000000..ff422a8
+index 0000000..051b3c4
 --- /dev/null
 +++ b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,215 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import org.junit.Assert.assertEquals
@@ -3424,6 +4260,45 @@ index 0000000..ff422a8
 +    }
 +
 +    @Test
++    fun `monthBoundsIso covers the whole month in site timezone`() {
++        // 2026-12-11 10:00 IST
++        val millis = 1796963400000L
++        val kolkata = TimeZone.getTimeZone("Asia/Kolkata")
++        assertEquals(
++            Pair("2026-12-01T00:00:00", "2026-12-31T23:59:59"),
++            AuthorStatsApi.monthBoundsIso(kolkata, millis)
++        )
++        // February (2026 is not a leap year) ends on the 28th
++        assertEquals(
++            Pair("2026-02-01T00:00:00", "2026-02-28T23:59:59"),
++            AuthorStatsApi.monthBoundsIso(kolkata, 1770697800000L)
++        )
++    }
++
++    @Test
++    fun `lastMonthBoundsIso steps back one month including the year boundary`() {
++        // 2026-12-11 -> November 2026
++        val kolkata = TimeZone.getTimeZone("Asia/Kolkata")
++        assertEquals(
++            Pair("2026-11-01T00:00:00", "2026-11-30T23:59:59"),
++            AuthorStatsApi.lastMonthBoundsIso(kolkata, 1796963400000L)
++        )
++        // 2026-01-15 -> December 2025
++        assertEquals(
++            Pair("2025-12-01T00:00:00", "2025-12-31T23:59:59"),
++            AuthorStatsApi.lastMonthBoundsIso(kolkata, 1768451400000L)
++        )
++    }
++
++    @Test
++    fun `monthStartMillis is the 1st of the month at midnight`() {
++        val kolkata = TimeZone.getTimeZone("Asia/Kolkata")
++        // 2026-12-11 10:00 IST -> 2026-12-01 00:00 IST
++        val expected = 1796063400000L
++        assertEquals(expected, AuthorStatsApi.monthStartMillis(kolkata, 1796963400000L))
++    }
++
++    @Test
 +    fun `endpoint urls match the Blogger page fetch pattern`() {
 +        val apiBase = "https://example.com/wp-json/wp/v2"
 +        assertEquals(
@@ -3436,9 +4311,14 @@ index 0000000..ff422a8
 +            AuthorStatsApi.authorCountUrl(apiBase, 7, "2026-12-11T00:00:00", "2026-12-11T23:59:59")
 +        )
 +        assertEquals(
++            "https://example.com/wp-json/wp/v2/posts?after=2026-12-11T00%3A00%3A00" +
++                "&before=2026-12-11T23%3A59%3A59&status=publish&per_page=1",
++            AuthorStatsApi.totalCountUrl(apiBase, "2026-12-11T00:00:00", "2026-12-11T23:59:59")
++        )
++        assertEquals(
 +            "https://example.com/wp-json/wp/v2/posts?author=7&after=2026-12-11T00%3A00%3A00" +
 +                "&before=2026-12-11T23%3A59%3A59&status=publish&per_page=100&page=2" +
-+                "&_fields=id,title,date,link",
++                "&_fields=id,title,date,link,excerpt,content",
 +            AuthorStatsApi.authorPostsUrl(apiBase, 7, "2026-12-11T00:00:00", "2026-12-11T23:59:59", 2)
 +        )
 +    }
@@ -3468,11 +4348,13 @@ index 0000000..ff422a8
 +    }
 +
 +    @Test
-+    fun `parsePosts reads rendered title date and link`() {
++    fun `parsePosts reads rendered title date link and first line from excerpt`() {
 +        val repository = AuthorStatsRepository()
 +        val posts = repository.parsePosts(
 +            "[{\"id\":101,\"title\":{\"rendered\":\"Shimla &#038; Barf\"}," +
-+                "\"date\":\"2026-12-11T10:24:00\",\"link\":\"https://example.com/p/101\"}]"
++                "\"date\":\"2026-12-11T10:24:00\",\"link\":\"https://example.com/p/101\"," +
++                "\"excerpt\":{\"rendered\":\"<p>Shimla me barfbari ke baad paryatak khush hain.</p>\"}," +
++                "\"content\":{\"rendered\":\"<p>Content ki pehli line.</p><p>Dusri line.</p>\"}}]"
 +        )
 +        assertEquals(
 +            listOf(
@@ -3480,10 +4362,49 @@ index 0000000..ff422a8
 +                    101,
 +                    "Shimla &#038; Barf",
 +                    "2026-12-11T10:24:00",
-+                    "https://example.com/p/101"
++                    "https://example.com/p/101",
++                    "Shimla me barfbari ke baad paryatak khush hain."
 +                )
 +            ),
 +            posts
++        )
++    }
++
++    @Test
++    fun `firstLine falls back to content when the excerpt is empty`() {
++        val repository = AuthorStatsRepository()
++        assertEquals(
++            "Content ki pehli line.",
++            repository.firstLineFromHtml(
++                "",
++                "<p>Content ki pehli line.</p><p>Dusri line.</p>"
++            )
++        )
++        assertEquals(
++            "Content ki pehli line.",
++            repository.firstLineFromHtml(
++                "<p></p>",
++                "<p><br></p><p>Content ki pehli line.</p>"
++            )
++        )
++    }
++
++    @Test
++    fun `firstLine is empty when excerpt and content are both empty`() {
++        val repository = AuthorStatsRepository()
++        assertEquals("", repository.firstLineFromHtml("", ""))
++        assertEquals("", repository.firstLineFromHtml("<p>&nbsp;</p>", "<p></p>"))
++    }
++
++    @Test
++    fun `firstLine strips tags and decodes entities`() {
++        val repository = AuthorStatsRepository()
++        assertEquals(
++            "Shimla & Barf: <strong>tag</strong> free.",
++            repository.firstLineFromHtml(
++                "<p>Shimla &#038; Barf: &lt;strong&gt;tag&lt;/strong&gt; free.</p>",
++                ""
++            )
 +        )
 +    }
 +}
