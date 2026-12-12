@@ -169,7 +169,7 @@ index c86cd26..31dd3ac 100644
              oldItem is BloggingPromptCardWithData && updatedItem is BloggingPromptCardWithData -> true
              oldItem is BloganuaryNudgeCardModel && updatedItem is BloganuaryNudgeCardModel -> true
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
-index b1bd48a..efd310e 100644
+index b1bd48a..c70881b 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/MySiteCardAndItem.kt
 @@ -37,6 +37,8 @@ sealed class MySiteCardAndItem(open val type: Type) {
@@ -185,12 +185,12 @@ index b1bd48a..efd310e 100644
              )
          }
  
-+        // Right News: Author Stats (wp-json) — site-wide total published
-+        // posts for today / this month / last month / the month before
-+        // last, in a 2x2 grid like the Today's Stats card. Tapping the
-+        // card opens the Author Stats screen; the 3-dot menu hides the
-+        // card (shown again from Personalize). The site timezone is not
-+        // needed here any more — the slice fetches plain totals.
++        // Right News: Author Stats (wp-json) — the logged-in author's
++        // posts today, all authors' posts today, and the site-wide
++        // current-month and last-month totals, in a 2x2 grid like the
++        // Today's Stats card. Tapping the card opens the Author Stats
++        // screen; the 3-dot menu hides the card (shown again from
++        // Personalize).
 +        sealed class AuthorStatsCard(
 +            override val type: Type
 +        ) : Card(type) {
@@ -201,10 +201,10 @@ index b1bd48a..efd310e 100644
 +
 +            data class AuthorStatsCardWithData(
 +                val title: UiString,
-+                val todayCount: Int,
-+                val thisMonthCount: Int,
++                val authorTodayCount: Int,
++                val allAuthorTodayCount: Int,
++                val currentMonthCount: Int,
 +                val lastMonthCount: Int,
-+                val previousMonthCount: Int,
 +                val onCardClick: () -> Unit = {},
 +                val moreMenuOptions: MoreMenuOptions
 +            ) : AuthorStatsCard(type = Type.AUTHOR_STATS_CARD)
@@ -342,10 +342,10 @@ index 11a3bdb..84e57be 100644
          pagesCardViewModelSlice.clearValue()
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsActivity.kt
 new file mode 100644
-index 0000000..6b1cd79
+index 0000000..d925718
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsActivity.kt
-@@ -0,0 +1,661 @@
+@@ -0,0 +1,691 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import android.app.DatePickerDialog
@@ -369,6 +369,7 @@ index 0000000..6b1cd79
 +import androidx.recyclerview.widget.RecyclerView
 +import com.google.android.material.tabs.TabLayout
 +import dagger.hilt.android.AndroidEntryPoint
++import kotlinx.coroutines.CancellationException
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.Job
 +import kotlinx.coroutines.async
@@ -409,7 +410,7 @@ index 0000000..6b1cd79
 + * - Big number: the selected author's total for the selected period.
 + * - Delta: change vs the previous period (absolute + percent; no percent
 + *   when the previous period is 0).
-+ * - Below: the four site-wide totals (Today Total / Total Current Month /
++ * - Below: the selected author's four totals (Today / Current Month /
 + *   Last Month / Previous Month), then the selected author's posts for the
 + *   selected period — newest first, numbered old-to-new (oldest is 1).
 + * - Tapping a post opens the editor if the post is in the local FluxC DB,
@@ -435,6 +436,12 @@ index 0000000..6b1cd79
 +    private var period: AuthorStatsPeriod = AuthorStatsPeriod.DAYS
 +    private var anchorMillis: Long = 0L
 +    private var loadJob: Job? = null
++
++    // Incremented on every load. Only the latest load may touch the UI:
++    // a slower earlier load (e.g. Days) finishing after a newer one
++    // (e.g. Weeks) must never overwrite it — that was the "period
++    // change sometimes doesn't update" bug.
++    private var loadGeneration: Int = 0
 +    private var tabsReady: Boolean = false
 +    private var spinnerReady: Boolean = false
 +
@@ -676,6 +683,7 @@ index 0000000..6b1cd79
 +
 +    private fun loadAuthors(restoredAuthorId: Int = 0) {
 +        loadJob?.cancel()
++        val generation = ++loadGeneration
 +        showLoading()
 +        loadJob = lifecycleScope.launch {
 +            val apiBase = AuthorStatsApi.buildApiBase(site.url)
@@ -689,26 +697,24 @@ index 0000000..6b1cd79
 +                System.currentTimeMillis()
 +            )
 +            val fetchedAuthors = repository.fetchAuthors(apiBase).getOrElse {
-+                showError()
++                if (generation == loadGeneration) showError()
 +                return@launch
 +            }
-+            val monthlyCounts = try {
-+                coroutineScope {
-+                    fetchedAuthors.map { author ->
-+                        async {
-+                            author.id to repository.fetchAuthorPostCount(
-+                                apiBase,
-+                                author.id,
-+                                monthAfter,
-+                                monthBefore
-+                            ).getOrThrow()
-+                        }
-+                    }.awaitAll().toMap()
-+                }
-+            } catch (e: Exception) {
-+                showError()
-+                return@launch
++            // One author's count failing (after automatic retries) must
++            // not fail the whole screen — that author counts as 0.
++            val monthlyCounts = coroutineScope {
++                fetchedAuthors.map { author ->
++                    async {
++                        author.id to (repository.fetchAuthorPostCount(
++                            apiBase,
++                            author.id,
++                            monthAfter,
++                            monthBefore
++                        ).getOrNull() ?: 0)
++                    }
++                }.awaitAll().toMap()
 +            }
++            if (generation != loadGeneration) return@launch
 +            authors = AuthorStatsApi.sortAuthorsByMonthlyCount(fetchedAuthors, monthlyCounts)
 +            if (authors.isEmpty()) {
 +                showEmpty()
@@ -736,16 +742,23 @@ index 0000000..6b1cd79
 +    private fun loadStats() {
 +        if (authors.isEmpty()) return
 +        loadJob?.cancel()
++        val generation = ++loadGeneration
++        // Capture the selection this load is for: the dropdown, date
++        // label and data must always describe the same period/author,
++        // even if the user changes them again while loading.
++        val loadPeriod = period
++        val loadAnchorMillis = anchorMillis
++        val loadAuthorIndex = selectedAuthorIndex
 +        showLoading()
 +        loadJob = lifecycleScope.launch {
 +            val apiBase = AuthorStatsApi.buildApiBase(site.url)
 +            if (apiBase == null) {
-+                showError()
++                if (generation == loadGeneration) showError()
 +                return@launch
 +            }
 +            val timezone = siteTimezone()
-+            val author = authors[selectedAuthorIndex]
-+            val buckets = AuthorStatsApi.chartBucketBounds(timezone, anchorMillis, period)
++            val author = authors[loadAuthorIndex]
++            val buckets = AuthorStatsApi.chartBucketBounds(timezone, loadAnchorMillis, loadPeriod)
 +            val (selectedAfter, selectedBefore) = buckets.last()
 +            val now = System.currentTimeMillis()
 +            val (todayAfter, todayBefore) = AuthorStatsApi.dayBoundsIso(timezone, now)
@@ -758,33 +771,29 @@ index 0000000..6b1cd79
 +                val totals: List<Int>
 +                val postsPage: AuthorStatsPostsPage
 +                coroutineScope {
++                    // Individual bucket/total failures (after automatic
++                    // retries) show as 0 instead of failing the whole
++                    // screen; only the selected period's own count and
++                    // the post list are essential.
 +                    val bucketDeferred = buckets.map { (after, before) ->
 +                        async {
 +                            repository.fetchAuthorPostCount(apiBase, author.id, after, before)
-+                                .getOrThrow()
++                                .getOrNull()
 +                        }
 +                    }
++                    // The four totals are the SELECTED author's, and
++                    // reload whenever the author tab changes.
 +                    val totalsDeferred = listOf(
++                        todayAfter to todayBefore,
++                        monthAfter to monthBefore,
++                        lastMonthAfter to lastMonthBefore,
++                        previousMonthAfter to previousMonthBefore
++                    ).map { (after, before) ->
 +                        async {
-+                            repository.fetchTotalPostCount(apiBase, todayAfter, todayBefore)
-+                                .getOrThrow()
-+                        },
-+                        async {
-+                            repository.fetchTotalPostCount(apiBase, monthAfter, monthBefore)
-+                                .getOrThrow()
-+                        },
-+                        async {
-+                            repository.fetchTotalPostCount(apiBase, lastMonthAfter, lastMonthBefore)
-+                                .getOrThrow()
-+                        },
-+                        async {
-+                            repository.fetchTotalPostCount(
-+                                apiBase,
-+                                previousMonthAfter,
-+                                previousMonthBefore
-+                            ).getOrThrow()
++                            repository.fetchAuthorPostCount(apiBase, author.id, after, before)
++                                .getOrNull() ?: 0
 +                        }
-+                    )
++                    }
 +                    val postsDeferred = async {
 +                        repository.fetchAuthorPosts(
 +                            apiBase,
@@ -794,17 +803,28 @@ index 0000000..6b1cd79
 +                            FIRST_POSTS_PAGE
 +                        ).getOrThrow()
 +                    }
-+                    bucketCounts = bucketDeferred.awaitAll()
++                    val nullableBuckets = bucketDeferred.awaitAll()
++                    if (nullableBuckets.lastOrNull() == null) {
++                        throw IllegalStateException("Selected period count failed to load")
++                    }
++                    bucketCounts = nullableBuckets.map { it ?: 0 }
 +                    totals = totalsDeferred.awaitAll()
 +                    postsPage = postsDeferred.await()
 +                }
++                // A newer load has started (period/author/date changed):
++                // this result is stale and must not touch the UI.
++                if (generation != loadGeneration) return@launch
 +                val posts = postsPage.posts.sortedByDescending { it.date }
 +                val current = bucketCounts.lastOrNull() ?: 0
 +                val previous = bucketCounts.getOrNull(bucketCounts.size - 2) ?: 0
++                val (axisStartLabel, axisEndLabel) =
++                    AuthorStatsApi.chartAxisLabels(timezone, loadAnchorMillis, loadPeriod)
 +                headerAdapter.bind(
 +                    bigNumber = current,
 +                    deltaText = AuthorStatsApi.formatDelta(current, previous),
 +                    chartValues = bucketCounts,
++                    chartStartLabel = axisStartLabel,
++                    chartEndLabel = axisEndLabel,
 +                    totals = totals
 +                )
 +                postsAdapter.submitList(posts, postsPage.total)
@@ -813,8 +833,12 @@ index 0000000..6b1cd79
 +                } else {
 +                    showContent()
 +                }
++            } catch (e: CancellationException) {
++                // Superseded by a newer load — never show the error
++                // state for a load the user already moved on from.
++                throw e
 +            } catch (e: Exception) {
-+                showError()
++                if (generation == loadGeneration) showError()
 +            }
 +        }
 +    }
@@ -889,24 +913,30 @@ index 0000000..6b1cd79
 +
 +    /**
 +     * The header of the post list: big number, delta, bar chart and the
-+     * four site-wide totals. One item, rebound on every load.
++     * selected author's four totals. One item, rebound on every load.
 +     */
 +    private class AuthorStatsHeaderAdapter :
 +        RecyclerView.Adapter<AuthorStatsHeaderAdapter.ViewHolder>() {
 +        private var bigNumber: Int = 0
 +        private var deltaText: String = ""
 +        private var chartValues: List<Int> = emptyList()
++        private var chartStartLabel: String = ""
++        private var chartEndLabel: String = ""
 +        private var totals: List<Int> = listOf(0, 0, 0, 0)
 +
 +        fun bind(
 +            bigNumber: Int,
 +            deltaText: String,
 +            chartValues: List<Int>,
++            chartStartLabel: String,
++            chartEndLabel: String,
 +            totals: List<Int>
 +        ) {
 +            this.bigNumber = bigNumber
 +            this.deltaText = deltaText
 +            this.chartValues = chartValues
++            this.chartStartLabel = chartStartLabel
++            this.chartEndLabel = chartEndLabel
 +            this.totals = totals
 +            notifyItemChanged(0)
 +        }
@@ -932,7 +962,7 @@ index 0000000..6b1cd79
 +            fun bind() = with(binding) {
 +                authorStatsBigNumber.text = bigNumber.toString()
 +                authorStatsDelta.text = deltaText
-+                authorStatsChart.setData(chartValues)
++                authorStatsChart.setData(chartValues, chartStartLabel, chartEndLabel)
 +                authorStatsTotalToday.text = totals.getOrNull(0)?.toString() ?: "0"
 +                authorStatsTotalCurrentMonth.text = totals.getOrNull(1)?.toString() ?: "0"
 +                authorStatsTotalLastMonth.text = totals.getOrNull(2)?.toString() ?: "0"
@@ -1009,14 +1039,18 @@ index 0000000..6b1cd79
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
 new file mode 100644
-index 0000000..6da537e
+index 0000000..8f65b9d
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,747 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import com.google.gson.JsonParser
++import kotlinx.coroutines.CancellationException
 +import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withPermit
 +import kotlinx.coroutines.withContext
 +import okhttp3.OkHttpClient
 +import okhttp3.Request
@@ -1254,7 +1288,7 @@ index 0000000..6da537e
 +    /**
 +     * Chart buckets for the Author Stats screen, oldest first so the last
 +     * bucket is always the selected period: 24 hourly buckets of the
-+     * anchor day, 14 daily buckets ending on the anchor day, 8 weekly
++     * anchor day, 7 daily buckets ending on the anchor day, 8 weekly
 +     * buckets ending on the anchor week, 12 monthly buckets ending on the
 +     * anchor month, 5 yearly buckets ending on the anchor year.
 +     */
@@ -1360,11 +1394,102 @@ index 0000000..6da537e
 +    }
 +
 +    private const val HOURS_CHART_BUCKETS = 24
-+    private const val DAYS_CHART_BUCKETS = 14
++    private const val DAYS_CHART_BUCKETS = 7
 +    private const val WEEKS_CHART_BUCKETS = 8
 +    private const val MONTHS_CHART_BUCKETS = 12
 +    private const val YEARS_CHART_BUCKETS = 5
 +    private const val MILLIS_PER_HOUR = 60L * 60L * 1000L
++
++    /**
++     * Start/end labels shown below the chart, Stats-screen style (the
++     * first bucket's start on the left, the last bucket's end on the
++     * right), formatted for the selected [period]: hours for Hours,
++     * "6 Dec 2026" / "12 Dec 2026" for Days and Weeks, "Jan 2026" for
++     * Months, "2026" for Years. Dates always come from the current
++     * anchor at runtime — never hardcoded.
++     */
++    fun chartAxisLabels(
++        timezone: TimeZone,
++        anchorMillis: Long,
++        period: AuthorStatsPeriod
++    ): Pair<String, String> {
++        val buckets = chartBucketBounds(timezone, anchorMillis, period)
++        val startIso = buckets.first().first
++        val endIso = buckets.last().second
++        val pattern = when (period) {
++            AuthorStatsPeriod.HOURS -> "HH:00"
++            AuthorStatsPeriod.DAYS, AuthorStatsPeriod.WEEKS -> "d MMM yyyy"
++            AuthorStatsPeriod.MONTHS -> "MMM yyyy"
++            AuthorStatsPeriod.YEARS -> "yyyy"
++        }
++        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
++        parser.timeZone = timezone
++        val formatter = SimpleDateFormat(pattern, Locale.getDefault())
++        formatter.timeZone = timezone
++        val start = parser.parse(startIso)
++        val end = parser.parse(endIso)
++        return (start?.let { formatter.format(it) } ?: startIso) to
++            (end?.let { formatter.format(it) } ?: endIso)
++    }
++
++    /**
++     * Y-axis scale ticks for the chart, Stats-screen style (0, 50, 100,
++     * 150 for a max of 130): a "nice" step (1/2/5 x 10^n) so there are
++     * roughly three intervals and the top tick is at or above [max].
++     */
++    fun yAxisTicks(max: Int): List<Int> {
++        if (max <= 0) return listOf(0)
++        val roughStep = max / 3.0
++        var magnitude = 1
++        while (magnitude * 10 <= roughStep) magnitude *= 10
++        val step = when {
++            roughStep <= magnitude -> magnitude
++            roughStep <= 2 * magnitude -> 2 * magnitude
++            roughStep <= 5 * magnitude -> 5 * magnitude
++            else -> 10 * magnitude
++        }
++        val ticks = mutableListOf<Int>()
++        var tick = 0
++        while (tick < max) {
++            ticks.add(tick)
++            tick += step
++        }
++        ticks.add(tick)
++        return ticks
++    }
++
++    /** Axis label for a tick value: "600", "1.2k", "2k", "12k". */
++    fun formatAxisValue(value: Int): String {
++        if (value < 1000) return value.toString()
++        val thousands = value / 1000.0
++        return if (thousands == thousands.toInt().toDouble()) {
++            "${thousands.toInt()}k"
++        } else {
++            String.format(Locale.US, "%.1fk", thousands)
++        }
++    }
++
++    /**
++     * The logged-in author among the site's wp-json [authors]: matched
++     * by WordPress.com user ID first (on a Jetpack-connected site the
++     * wp-json author IDs are the WordPress.com user IDs), then by
++     * username against the author slug. Null when neither matches —
++     * callers show 0, never crash.
++     */
++    fun findLoggedInAuthor(
++        authors: List<AuthorStatsAuthor>,
++        userId: Long,
++        userName: String?
++    ): AuthorStatsAuthor? {
++        if (userId > 0) {
++            authors.firstOrNull { it.id.toLong() == userId }?.let { return it }
++        }
++        val name = userName?.trim().orEmpty()
++        if (name.isNotEmpty()) {
++            return authors.firstOrNull { it.slug.equals(name, ignoreCase = true) }
++        }
++        return null
++    }
 +
 +    /**
 +     * Start of the month containing [millis] (1st, 00:00:00) in the site's
@@ -1383,7 +1508,7 @@ index 0000000..6da537e
 +    }
 +
 +    fun usersUrl(apiBase: String): String {
-+        return "$apiBase/users?per_page=100&_fields=id,name"
++        return "$apiBase/users?per_page=100&_fields=id,name,slug"
 +    }
 +
 +    fun authorCountUrl(apiBase: String, authorId: Int, after: String, before: String): String {
@@ -1430,7 +1555,8 @@ index 0000000..6da537e
 +
 +data class AuthorStatsAuthor(
 +    val id: Int,
-+    val name: String
++    val name: String,
++    val slug: String = ""
 +)
 +
 +data class AuthorStatsPost(
@@ -1460,9 +1586,41 @@ index 0000000..6da537e
 +        .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
 +        .build()
 +
++    // At most a few wp-json calls in flight at once: the screen needs
++    // many counts, and firing them all together made the site drop
++    // requests (the screen landed in the error state and only loaded
++    // after 2-3 manual Retry taps).
++    private val requestSemaphore = Semaphore(MAX_CONCURRENT_REQUESTS)
++
++    /**
++     * Runs one wp-json call with automatic retries on transient
++     * failures (network error / HTTP error), backing off between
++     * attempts, so a single dropped request no longer fails the whole
++     * screen. Cancellation is never swallowed or retried — a stale
++     * load must stop, not overwrite the current one.
++     */
++    private suspend fun <T> withRetry(block: () -> T): Result<T> {
++        var lastError: Exception? = null
++        for (attempt in 1..MAX_ATTEMPTS) {
++            try {
++                return Result.success(requestSemaphore.withPermit { block() })
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: IOException) {
++                lastError = e
++                if (attempt < MAX_ATTEMPTS) {
++                    delay(RETRY_BASE_DELAY_MILLIS * attempt)
++                }
++            } catch (e: Exception) {
++                return Result.failure(e)
++            }
++        }
++        return Result.failure(lastError ?: IOException("Request failed"))
++    }
++
 +    suspend fun fetchAuthors(apiBase: String): Result<List<AuthorStatsAuthor>> {
 +        return withContext(Dispatchers.IO) {
-+            runCatching {
++            withRetry {
 +                val request = Request.Builder()
 +                    .url(AuthorStatsApi.usersUrl(apiBase))
 +                    .get()
@@ -1482,7 +1640,7 @@ index 0000000..6da537e
 +        before: String
 +    ): Result<Int> {
 +        return withContext(Dispatchers.IO) {
-+            runCatching {
++            withRetry {
 +                val request = Request.Builder()
 +                    .url(AuthorStatsApi.authorCountUrl(apiBase, authorId, after, before))
 +                    .get()
@@ -1502,7 +1660,7 @@ index 0000000..6da537e
 +        before: String
 +    ): Result<Int> {
 +        return withContext(Dispatchers.IO) {
-+            runCatching {
++            withRetry {
 +                val request = Request.Builder()
 +                    .url(AuthorStatsApi.totalCountUrl(apiBase, after, before))
 +                    .get()
@@ -1523,7 +1681,7 @@ index 0000000..6da537e
 +        page: Int
 +    ): Result<AuthorStatsPostsPage> {
 +        return withContext(Dispatchers.IO) {
-+            runCatching {
++            withRetry {
 +                val request = Request.Builder()
 +                    .url(AuthorStatsApi.authorPostsUrl(apiBase, authorId, after, before, page))
 +                    .get()
@@ -1545,7 +1703,8 @@ index 0000000..6da537e
 +            val obj = element.asJsonObject
 +            val id = obj.get("id")?.asInt ?: continue
 +            val name = obj.get("name")?.asString.orEmpty()
-+            authors.add(AuthorStatsAuthor(id, name))
++            val slug = obj.get("slug")?.asString.orEmpty()
++            authors.add(AuthorStatsAuthor(id, name, slug))
 +        }
 +        return authors
 +    }
@@ -1618,6 +1777,9 @@ index 0000000..6da537e
 +    }
 +
 +    companion object {
++        private const val MAX_ATTEMPTS = 3
++        private const val RETRY_BASE_DELAY_MILLIS = 600L
++        private const val MAX_CONCURRENT_REQUESTS = 4
 +        private const val CONNECT_TIMEOUT_SECONDS = 15L
 +        private const val READ_TIMEOUT_SECONDS = 30L
 +        private val BR_TAG_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
@@ -1630,10 +1792,10 @@ index 0000000..6da537e
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsBarChartView.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsBarChartView.kt
 new file mode 100644
-index 0000000..5d6abf3
+index 0000000..4b81111
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsBarChartView.kt
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,161 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import android.content.Context
@@ -1648,11 +1810,13 @@ index 0000000..5d6abf3
 +import com.google.android.material.R as MaterialR
 +
 +/**
-+ * Right News: lightweight bar chart for the Author Stats screen — one bar
-+ * per bucket (hour / day / week / month / year). The selected period's bar
-+ * (the last one) is drawn in the accent colour, the rest muted, with the
-+ * value above each bar when there are few enough buckets to stay readable.
-+ * No chart library, no WordPress.com stats APIs — plain Canvas drawing.
++ * Right News: bar chart for the Author Stats screen, Stats-screen style —
++ * one bar per bucket (hour / day / week / month / year), the selected
++ * period's bar (the last one) in the accent colour and the rest muted,
++ * the value above each bar when there are few enough buckets to stay
++ * readable, y-axis scale numbers with gridlines on the left, and the
++ * start/end date labels below the chart. No chart library, no
++ * WordPress.com stats APIs — plain Canvas drawing.
 + */
 +class AuthorStatsBarChartView @JvmOverloads constructor(
 +    context: Context,
@@ -1660,6 +1824,8 @@ index 0000000..5d6abf3
 +    defStyleAttr: Int = 0
 +) : View(context, attrs, defStyleAttr) {
 +    private var values: List<Int> = emptyList()
++    private var startLabel: String = ""
++    private var endLabel: String = ""
 +
 +    private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
 +        color = context.getColorFromAttribute(MaterialR.attr.colorPrimary)
@@ -1682,15 +1848,29 @@ index 0000000..5d6abf3
 +        textAlign = Paint.Align.CENTER
 +    }
 +
++    private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        color = context.getColorFromAttribute(R.attr.wpColorOnSurfaceMedium)
++        textSize = TypedValue.applyDimension(
++            TypedValue.COMPLEX_UNIT_SP,
++            LABEL_TEXT_SP,
++            resources.displayMetrics
++        )
++    }
++
++    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        color = context.getColorFromAttribute(R.attr.wpColorOnSurfaceMedium)
++        alpha = GRIDLINE_ALPHA
++        strokeWidth = TypedValue.applyDimension(
++            TypedValue.COMPLEX_UNIT_DIP,
++            GRIDLINE_WIDTH_DP,
++            resources.displayMetrics
++        )
++    }
++
 +    private val barRect = RectF()
 +    private val cornerRadiusPx = TypedValue.applyDimension(
 +        TypedValue.COMPLEX_UNIT_DIP,
 +        BAR_CORNER_RADIUS_DP,
-+        resources.displayMetrics
-+    )
-+    private val bottomPaddingPx = TypedValue.applyDimension(
-+        TypedValue.COMPLEX_UNIT_DIP,
-+        BOTTOM_PADDING_DP,
 +        resources.displayMetrics
 +    )
 +    private val labelGapPx = TypedValue.applyDimension(
@@ -1699,8 +1879,10 @@ index 0000000..5d6abf3
 +        resources.displayMetrics
 +    )
 +
-+    fun setData(newValues: List<Int>) {
++    fun setData(newValues: List<Int>, newStartLabel: String, newEndLabel: String) {
 +        values = newValues
++        startLabel = newStartLabel
++        endLabel = newEndLabel
 +        invalidate()
 +    }
 +
@@ -1708,44 +1890,76 @@ index 0000000..5d6abf3
 +        super.onDraw(canvas)
 +        if (values.isEmpty()) return
 +        val max = values.maxOrNull() ?: 0
-+        if (max <= 0) return
++        val ticks = AuthorStatsApi.yAxisTicks(max)
++        val scaleMax = ticks.lastOrNull()?.takeIf { it > 0 } ?: 1
 +        val showLabels = values.size <= MAX_LABELLED_BARS
-+        val topPadding = if (showLabels) labelPaint.textSize + labelGapPx else 0f
-+        val chartHeight = height - topPadding - bottomPaddingPx
++        val topPadding = if (showLabels) labelPaint.textSize + labelGapPx else labelGapPx
++        val bottomPadding = axisPaint.textSize + labelGapPx * 2
++        val chartHeight = height - topPadding - bottomPadding
 +        if (chartHeight <= 0f) return
-+        val slotWidth = width.toFloat() / values.size
++        val chartBottom = topPadding + chartHeight
++
++        // Y-axis: scale numbers on the left, gridlines across the chart.
++        val axisWidth = ticks.maxOf { axisPaint.measureText(AuthorStatsApi.formatAxisValue(it)) } +
++            labelGapPx * 2
++        val chartLeft = axisWidth
++        val chartWidth = width - chartLeft
++        if (chartWidth <= 0f) return
++        axisPaint.textAlign = Paint.Align.RIGHT
++        for (tick in ticks) {
++            val y = chartBottom - chartHeight * tick / scaleMax
++            canvas.drawLine(chartLeft, y, width.toFloat(), y, gridPaint)
++            canvas.drawText(
++                AuthorStatsApi.formatAxisValue(tick),
++                chartLeft - labelGapPx,
++                y + axisPaint.textSize / 3,
++                axisPaint
++            )
++        }
++
++        val slotWidth = chartWidth / values.size
 +        val barWidth = slotWidth * BAR_WIDTH_FRACTION
 +        values.forEachIndexed { index, value ->
-+            val barHeight = chartHeight * value / max
-+            val left = index * slotWidth + (slotWidth - barWidth) / 2f
-+            val top = topPadding + chartHeight - barHeight
-+            barRect.set(left, top, left + barWidth, topPadding + chartHeight)
-+            val paint = if (index == values.lastIndex) selectedPaint else barPaint
-+            canvas.drawRoundRect(barRect, cornerRadiusPx, cornerRadiusPx, paint)
++            val barHeight = chartHeight * value / scaleMax
++            val left = chartLeft + index * slotWidth + (slotWidth - barWidth) / 2f
++            val top = chartBottom - barHeight
++            if (value > 0) {
++                barRect.set(left, top, left + barWidth, chartBottom)
++                val paint = if (index == values.lastIndex) selectedPaint else barPaint
++                canvas.drawRoundRect(barRect, cornerRadiusPx, cornerRadiusPx, paint)
++            }
 +            if (showLabels && value > 0) {
 +                canvas.drawText(
 +                    value.toString(),
-+                    index * slotWidth + slotWidth / 2f,
++                    chartLeft + index * slotWidth + slotWidth / 2f,
 +                    top - labelGapPx,
 +                    labelPaint
 +                )
 +            }
 +        }
++
++        // Date labels below the chart: start date left, end date right.
++        val dateY = height - labelGapPx
++        axisPaint.textAlign = Paint.Align.LEFT
++        canvas.drawText(startLabel, chartLeft, dateY, axisPaint)
++        axisPaint.textAlign = Paint.Align.RIGHT
++        canvas.drawText(endLabel, width.toFloat(), dateY, axisPaint)
 +    }
 +
 +    companion object {
 +        private const val MAX_LABELLED_BARS = 14
 +        private const val BAR_WIDTH_FRACTION = 0.6f
 +        private const val BAR_CORNER_RADIUS_DP = 4f
-+        private const val BOTTOM_PADDING_DP = 4f
 +        private const val LABEL_GAP_DP = 4f
 +        private const val LABEL_TEXT_SP = 11f
 +        private const val MUTED_BAR_ALPHA = 102
++        private const val GRIDLINE_ALPHA = 51
++        private const val GRIDLINE_WIDTH_DP = 1f
 +    }
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt
 new file mode 100644
-index 0000000..dc9b41a
+index 0000000..3007b78
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewHolder.kt
 @@ -0,0 +1,69 @@
@@ -1765,7 +1979,7 @@ index 0000000..dc9b41a
 +
 +/**
 + * Right News: Author Stats card — a 2x2 grid like the Today's Stats card
-+ * (Today Total / Total Current Month / Last Month / Previous Month).
++ * (Author Today / All Author Today / Current Month / Last Month).
 + * Tapping the card opens the Author Stats screen; the 3-dot menu in the
 + * toolbar hides the card, exactly like the Today's Stats card's menu.
 + */
@@ -1776,10 +1990,10 @@ index 0000000..dc9b41a
 +    parent.viewBinding(MySiteAuthorStatsCardBinding::inflate)
 +) {
 +    fun bind(card: AuthorStatsCardWithData) = with(binding) {
-+        uiHelpers.setTextOrHide(todayTotalCount, card.todayCount.toString())
-+        uiHelpers.setTextOrHide(currentMonthCount, card.thisMonthCount.toString())
++        uiHelpers.setTextOrHide(authorTodayCount, card.authorTodayCount.toString())
++        uiHelpers.setTextOrHide(allAuthorTodayCount, card.allAuthorTodayCount.toString())
++        uiHelpers.setTextOrHide(currentMonthCount, card.currentMonthCount.toString())
 +        uiHelpers.setTextOrHide(lastMonthCount, card.lastMonthCount.toString())
-+        uiHelpers.setTextOrHide(previousMonthCount, card.previousMonthCount.toString())
 +        uiHelpers.setTextOrHide(mySiteToolbar.mySiteCardToolbarTitle, card.title)
 +        mySiteToolbar.mySiteCardToolbarMore.visibility = View.VISIBLE
 +        mySiteToolbar.mySiteCardToolbarMore.contentDescription =
@@ -1820,10 +2034,10 @@ index 0000000..dc9b41a
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewModelSlice.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewModelSlice.kt
 new file mode 100644
-index 0000000..fc3cebf
+index 0000000..b172ad2
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsCardViewModelSlice.kt
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,170 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import androidx.lifecycle.LiveData
@@ -1837,6 +2051,7 @@ index 0000000..fc3cebf
 +import kotlinx.coroutines.launch
 +import org.wordpress.android.R
 +import org.wordpress.android.fluxc.model.SiteModel
++import org.wordpress.android.fluxc.store.AccountStore
 +import org.wordpress.android.fluxc.utils.SiteUtils
 +import org.wordpress.android.modules.BG_THREAD
 +import org.wordpress.android.ui.mysite.MySiteCardAndItem.Card.AuthorStatsCard
@@ -1853,10 +2068,11 @@ index 0000000..fc3cebf
 +
 +/**
 + * Right News: Author Stats card on the My Site home tab, right below Today's
-+ * Stats. A 2x2 grid like the Today's Stats card — site-wide total published
-+ * posts for today, this month, last month and the month before last — from
-+ * the site's own public wp-json API (see [AuthorStatsApi]), no WordPress.com
-+ * login. Tapping the card opens the Author Stats screen; the 3-dot menu
++ * Stats. A 2x2 grid like the Today's Stats card — Author Today (the
++ * logged-in author's posts today), All Author Today (every author's
++ * posts today), Current Month and Last Month (site-wide) — from the
++ * site's own public wp-json API (see [AuthorStatsApi]). Tapping the card
++ * opens the Author Stats screen; the 3-dot menu
 + * hides the card (shown again from Personalize). The card is hidden
 + * altogether while the Author Stats master switch in Desh Raj Modification
 + * is OFF. Any failure shows the error card with Retry, never a crash.
@@ -1865,7 +2081,8 @@ index 0000000..fc3cebf
 +    @param:Named(BG_THREAD) private val bgDispatcher: CoroutineDispatcher,
 +    private val repository: AuthorStatsRepository,
 +    private val appPrefsWrapper: AppPrefsWrapper,
-+    private val deshRajPrefs: DeshRajPrefs
++    private val deshRajPrefs: DeshRajPrefs,
++    private val accountStore: AccountStore
 +) {
 +    private lateinit var scope: CoroutineScope
 +
@@ -1907,46 +2124,61 @@ index 0000000..fc3cebf
 +        val (todayAfter, todayBefore) = AuthorStatsApi.dayBoundsIso(timezone, now)
 +        val (monthAfter, monthBefore) = AuthorStatsApi.monthBoundsIso(timezone, now)
 +        val (lastMonthAfter, lastMonthBefore) = AuthorStatsApi.lastMonthBoundsIso(timezone, now)
-+        val (previousMonthAfter, previousMonthBefore) =
-+            AuthorStatsApi.previousMonthBoundsIso(timezone, now)
-+        // The four totals are independent header-only counts — fetch in parallel.
-+        val counts = try {
-+            coroutineScope {
-+                listOf(
-+                    async {
-+                        repository.fetchTotalPostCount(apiBase, todayAfter, todayBefore).getOrThrow()
-+                    },
-+                    async {
-+                        repository.fetchTotalPostCount(apiBase, monthAfter, monthBefore).getOrThrow()
-+                    },
-+                    async {
-+                        repository.fetchTotalPostCount(apiBase, lastMonthAfter, lastMonthBefore)
-+                            .getOrThrow()
-+                    },
-+                    async {
-+                        repository.fetchTotalPostCount(
-+                            apiBase,
-+                            previousMonthAfter,
-+                            previousMonthBefore
-+                        ).getOrThrow()
-+                    }
-+                ).awaitAll()
-+            }
-+        } catch (e: Exception) {
-+            return errorCard()
++        // The four cells are independent header-only counts — fetch in
++        // parallel. One cell failing (after the repository's automatic
++        // retries) shows 0 in that cell instead of failing the whole
++        // card; the error card is only for when nothing could load.
++        val counts: List<Int?> = coroutineScope {
++            listOf(
++                async { fetchAuthorTodayCount(apiBase, todayAfter, todayBefore) },
++                async {
++                    repository.fetchTotalPostCount(apiBase, todayAfter, todayBefore).getOrNull()
++                },
++                async {
++                    repository.fetchTotalPostCount(apiBase, monthAfter, monthBefore).getOrNull()
++                },
++                async {
++                    repository.fetchTotalPostCount(apiBase, lastMonthAfter, lastMonthBefore)
++                        .getOrNull()
++                }
++            ).awaitAll()
 +        }
++        if (counts.all { it == null }) return errorCard()
 +        return AuthorStatsCardWithData(
 +            title = UiString.UiStringRes(R.string.author_stats_title),
-+            todayCount = counts[0],
-+            thisMonthCount = counts[1],
-+            lastMonthCount = counts[2],
-+            previousMonthCount = counts[3],
++            authorTodayCount = counts[0] ?: 0,
++            allAuthorTodayCount = counts[1] ?: 0,
++            currentMonthCount = counts[2] ?: 0,
++            lastMonthCount = counts[3] ?: 0,
 +            onCardClick = { onCardClick(site) },
 +            moreMenuOptions = MoreMenuOptions(
 +                onMoreMenuClick = {},
 +                onHideThisMenuItemClick = this::onHideThisMenuItemClick
 +            )
 +        )
++    }
++
++    /**
++     * The logged-in author's posts today ("Author Today"). The author
++     * is matched from the WordPress account (user ID first, then
++     * username vs the wp-json author slug — see
++     * [AuthorStatsApi.findLoggedInAuthor]). No match, or a failed
++     * fetch, means 0/null for this cell only — never a crash.
++     */
++    private suspend fun fetchAuthorTodayCount(
++        apiBase: String,
++        todayAfter: String,
++        todayBefore: String
++    ): Int? {
++        val authors = repository.fetchAuthors(apiBase).getOrNull() ?: return null
++        val account = accountStore.account
++        val author = AuthorStatsApi.findLoggedInAuthor(
++            authors,
++            account?.userId ?: 0L,
++            account?.userName
++        ) ?: return 0
++        return repository.fetchAuthorPostCount(apiBase, author.id, todayAfter, todayBefore)
++            .getOrNull()
 +    }
 +
 +    private fun onCardClick(site: SiteModel) {
@@ -2063,10 +2295,10 @@ index 8c41cca..563621f 100644
  }
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt
 new file mode 100644
-index 0000000..d57770f
+index 0000000..58c5581
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/ApplyPostMetaUseCase.kt
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,85 @@
 +package org.wordpress.android.ui.posts
 +
 +import org.wordpress.android.fluxc.model.PostModel
@@ -2141,22 +2373,23 @@ index 0000000..d57770f
 +    }
 +
 +    /**
-+     * Right News: remembers the post's categories/tags as recently used
-+     * ("Haal ki categories upar"), so the pickers can show them first.
-+     * Runs on every save — the post's categories are final by now,
-+     * whether they came from the picker or from the meta block.
++     * Right News: remembers what the post used, so the pickers can show
++     * it first — category usage counts (the category picker's Recent
++     * tab, most-used on top) and recently used tags. Runs on every
++     * save — the post's categories are final by now, whether they came
++     * from the picker or from the meta block.
 +     */
 +    private fun recordRecents(postModel: PostModel) {
-+        deshRajPrefs.recordRecentCategories(postModel.categoryIdList)
++        deshRajPrefs.recordCategoryUsage(postModel.id, postModel.categoryIdList)
 +        deshRajPrefs.recordRecentTags(postModel.tagNameList)
 +    }
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 new file mode 100644
-index 0000000..23975e1
+index 0000000..2dd2839
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,201 @@
 +package org.wordpress.android.ui.posts
 +
 +import android.Manifest
@@ -2167,12 +2400,12 @@ index 0000000..23975e1
 +import android.os.Build
 +import android.provider.MediaStore
 +import androidx.core.content.ContextCompat
++import androidx.exifinterface.media.ExifInterface
 +import dagger.hilt.android.qualifiers.ApplicationContext
 +import org.wordpress.android.fluxc.model.PostModel
 +import org.wordpress.android.fluxc.model.SiteModel
 +import org.wordpress.android.ui.posts.FeaturedImageHelper.EnqueueFeaturedImageResult
 +import org.wordpress.android.ui.prefs.DeshRajPrefs
-+import org.wordpress.android.ui.prefs.DeshRajPrefs.AutoFeaturedImageMode
 +import org.wordpress.android.ui.uploads.UploadServiceFacade
 +import org.wordpress.android.util.AppLog
 +import javax.inject.Inject
@@ -2180,27 +2413,20 @@ index 0000000..23975e1
 +/**
 + * Right News: automatically attaches a featured image to a post.
 + *
-+ * Desh names the photo file after the post slug — with spaces instead of
-+ * hyphens, e.g. "Allahabad High Court UPESSC Result.jpg" — and saves it in
-+ * the phone's Download folder. On save, if the post has no featured image
-+ * yet, the newest Downloads photo whose name matches the post slug is
-+ * queued as the featured image. No match means nothing happens: Desh
-+ * picks the photo himself in that case.
++ * On save, if the post has no featured image yet, a photo from the
++ * phone's Download folder is queued as the featured image, matched by
++ * the post slug in either of two ways (newest matching photo wins):
 + *
-+ * Old-to-new mode (the "Desh Raj Modification" toggle): the photo is
-+ * picked by loose keyword matching against the news, oldest first. The
-+ * photo filename words are checked against the post title, slug, tags
-+ * and category names (case-insensitive, same word normalisation as the
-+ * slug matcher): the oldest UNUSED photo sharing ANY meaningful word
-+ * with the news wins — e.g. "Shimla Snowfall" matches a post titled
-+ * "Shimla me barfbari". Only meaningful words count (3+ letters and
-+ * not a filler word like "me", "ki", "aur"), so filler words cannot
-+ * cause a false match. If no unused photo matches, nothing happens
-+ * and Desh picks the photo himself.
-+ * Used photos are tracked by MediaStore ID, not filename: deleting a
-+ * used photo is harmless (it is simply not found any more), a photo
-+ * re-downloaded under the same name gets a new ID and can be used, and
-+ * removing a featured image from a post does not free that photo.
++ * 1. File name: Desh names the photo after the post slug — with spaces
++ *    instead of hyphens, e.g. "Allahabad High Court UPESSC Result.jpg".
++ *    The match is case-insensitive and separator-insensitive, so
++ *    "allahabad-high-court-upessc-result" matches too.
++ * 2. Photo tag (fallback when no file name matches): Desh writes the
++ *    post slug into the photo's EXIF Description field. The app reads
++ *    Description first, then XPKeywords, then UserComment, and matches
++ *    the slug with the same normalisation. Untagged photos never match.
++ *
++ * No match means nothing happens: Desh picks the photo himself.
 + *
 + * The upload itself goes through FeaturedImageHelper: the media is marked
 + * locally as featured, and UploadService attaches it to the post when the
@@ -2211,8 +2437,7 @@ index 0000000..23975e1
 +    @ApplicationContext private val appContext: Context,
 +    private val featuredImageHelper: FeaturedImageHelper,
 +    private val uploadServiceFacade: UploadServiceFacade,
-+    private val deshRajPrefs: DeshRajPrefs,
-+    private val getCategoriesUseCase: GetCategoriesUseCase
++    private val deshRajPrefs: DeshRajPrefs
 +) {
 +    private data class PhotoCandidate(
 +        val id: Long,
@@ -2225,6 +2450,8 @@ index 0000000..23975e1
 +        if (site == null || postModel.isPage) return false
 +        if (postModel.hasFeaturedImage()) return false
 +        if (!deshRajPrefs.isAutoFeaturedImageEnabled()) return false
++        val slug = postModel.slug
++        if (slug.isNullOrBlank()) return false
 +        if (!hasMediaPermission()) {
 +            AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: no media permission, skipping")
 +            return false
@@ -2232,23 +2459,16 @@ index 0000000..23975e1
 +        if (uploadServiceFacade.getPendingOrInProgressFeaturedImageUploadForPost(postModel) != null) {
 +            return false
 +        }
-+        // Old-to-new mode matches the photo against the news (title,
-+        // slug, tags, category) instead of needing a slug-named photo.
-+        val mode = deshRajPrefs.getAutoFeaturedImageMode()
-+        val photo = if (mode == AutoFeaturedImageMode.OLD_TO_NEW) {
-+            findOldestMatchingUnusedPhoto(postModel, site)
-+        } else {
-+            val slug = postModel.slug
-+            if (slug.isNullOrBlank()) return false
-+            findMatchingPhoto(slug)
-+        } ?: return false
++        // File name first (as before); only when no file name matches
++        // the slug, fall back to the photo's EXIF tag.
++        val photos = listDownloadsPhotos()
++        val photo = findByFileName(photos, slug)
++            ?: findByExifTag(photos, slug)
++            ?: return false
 +        val result = featuredImageHelper.queueFeaturedImageForUpload(
 +            postModel.id, site, photo.uri, photo.mimeType
 +        )
 +        if (result == EnqueueFeaturedImageResult.SUCCESS) {
-+            if (mode == AutoFeaturedImageMode.OLD_TO_NEW) {
-+                deshRajPrefs.markPhotoUsed(photo.id)
-+            }
 +            AppLog.d(
 +                AppLog.T.MEDIA,
 +                "AutoFeaturedImage: queued ${photo.displayName} as featured image"
@@ -2269,85 +2489,45 @@ index 0000000..23975e1
 +            PackageManager.PERMISSION_GRANTED
 +    }
 +
-+    private fun findMatchingPhoto(slug: String): PhotoCandidate? {
++    // Newest Downloads photo whose file name matches the slug (slug
++    // words separated by spaces, case-insensitive).
++    private fun findByFileName(photos: List<PhotoCandidate>, slug: String): PhotoCandidate? {
 +        val expectedWords = wordsOf(slug)
 +        if (expectedWords.isEmpty()) return null
-+        return listDownloadsPhotos("${MediaStore.Images.Media.DATE_ADDED} DESC")
-+            .firstOrNull { wordsOf(stripExtension(it.displayName)) == expectedWords }
++        return photos.firstOrNull { wordsOf(stripExtension(it.displayName)) == expectedWords }
 +    }
 +
-+    // Old-to-new mode: the oldest Downloads photo that has not been used
-+    // yet AND whose filename matches this news. A photo matches when ANY
-+    // meaningful word of its filename appears in the news words (title,
-+    // slug, tags, category names) — loose keyword matching, NOT the
-+    // full word-list equality of slug-name mode. No match means nothing
-+    // is picked: Desh chooses the photo himself, like in slug-name mode.
-+    // Used IDs come from DeshRajPrefs; a photo deleted from Downloads
-+    // simply is not in the query results any more.
-+    private fun findOldestMatchingUnusedPhoto(postModel: PostModel, site: SiteModel?): PhotoCandidate? {
-+        val newsWords = newsWords(postModel, site)
-+        if (newsWords.isEmpty()) return null
-+        val usedIds = deshRajPrefs.getUsedPhotoIds()
-+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} ASC, ${MediaStore.Images.Media._ID} ASC"
-+        return listDownloadsPhotos(sortOrder).firstOrNull { photo ->
-+            photo.id !in usedIds && photoWordsMatch(photo.displayName, newsWords)
++    // Newest Downloads photo whose EXIF tag matches the slug. The tag
++    // is read from Description first, then XPKeywords, then
++    // UserComment, so whichever field Desh's tool writes works.
++    private fun findByExifTag(photos: List<PhotoCandidate>, slug: String): PhotoCandidate? {
++        val expectedWords = wordsOf(slug)
++        if (expectedWords.isEmpty()) return null
++        return photos.firstOrNull { photo ->
++            exifTagValues(photo.uri).any { tag -> wordsOf(tag) == expectedWords }
 +        }
 +    }
 +
-+    // Loose match: any meaningful filename word overlapping the news
-+    // words is enough (e.g. "Shimla Snowfall" matches a "Shimla me
-+    // barfbari" post via "shimla"). Filler words never match, because
-+    // both sides are filtered through meaningfulWords() first.
-+    private fun photoWordsMatch(displayName: String, newsWords: Set<String>): Boolean {
-+        val photoWords = meaningfulWords(stripExtension(displayName))
-+        return photoWords.any { it in newsWords }
-+    }
-+
-+    // Meaningful words only: 3+ letters and not a filler word. This
-+    // keeps Hindi fillers ("me", "ki", "ka", "aur", "hai" ...) and
-+    // English ones ("the", "and", "for" ...) from causing false
-+    // matches on either side.
-+    private fun meaningfulWords(text: String): List<String> =
-+        wordsOf(text).filter { it.length >= MIN_MEANINGFUL_WORD_LENGTH && it !in STOP_WORDS }
-+
-+    // Words of the news: title + slug + tags + category names, all
-+    // normalised the same way as photo filenames (lowercase, split on
-+    // anything that is not a letter or digit) and filtered to
-+    // meaningful words.
-+    private fun newsWords(postModel: PostModel, site: SiteModel?): Set<String> {
-+        val words = mutableSetOf<String>()
-+        words += meaningfulWords(postModel.title)
-+        words += meaningfulWords(postModel.slug)
-+        postModel.tagNameList.forEach { words += meaningfulWords(it) }
-+        if (site != null) {
-+            val categoryIds = postModel.categoryIdList
-+            if (categoryIds.isNotEmpty()) {
-+                val siteCategories = getCategoriesUseCase.getCategoriesForSite(site)
-+                for (category in siteCategories) {
-+                    if (category.remoteTermId in categoryIds) {
-+                        words += meaningfulWords(category.name)
-+                    }
-+                }
-+            }
++    private fun exifTagValues(uri: Uri): List<String> {
++        return try {
++            appContext.contentResolver.openInputStream(uri)?.use { input ->
++                val exif = ExifInterface(input)
++                listOfNotNull(
++                    exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION),
++                    exif.getAttribute(ExifInterface.TAG_XP_KEYWORDS),
++                    exif.getAttribute(ExifInterface.TAG_USER_COMMENT)
++                )
++            } ?: emptyList()
++        } catch (e: Exception) {
++            // Not every image carries readable EXIF (PNG, WebP, corrupt
++            // file) — such a photo simply has no tag and never matches.
++            AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: EXIF read failed for $uri", e)
++            emptyList()
 +        }
-+        return words
 +    }
 +
-+    companion object {
-+        private const val MIN_MEANINGFUL_WORD_LENGTH = 3
-+
-+        // Filler words that must never match a photo to a news item.
-+        private val STOP_WORDS = setOf(
-+            "aur", "hai", "tha", "thi", "the", "and", "for", "with",
-+            "par", "per", "bhi", "kya", "jab", "tab", "yeh", "woh",
-+            "hoga", "hogi", "raha", "rahi", "rahe", "gaya", "gayi",
-+            "gaye", "hua", "hui", "hue", "kar", "kiya", "kiye",
-+            "iska", "uska", "apna", "apne", "hain"
-+        )
-+    }
-+
-+    // All images in the Download folder, in the given order.
-+    private fun listDownloadsPhotos(sortOrder: String): List<PhotoCandidate> {
++    // All images in the Download folder, newest first.
++    private fun listDownloadsPhotos(): List<PhotoCandidate> {
 +        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 +        val projection = arrayOf(
 +            MediaStore.Images.Media._ID,
@@ -2366,6 +2546,7 @@ index 0000000..23975e1
 +            selection = "${MediaStore.Images.Media.DATA} LIKE ?"
 +            selectionArgs = arrayOf("%/Download/%")
 +        }
++        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
 +        val photos = mutableListOf<PhotoCandidate>()
 +        try {
 +            appContext.contentResolver.query(
@@ -2401,14 +2582,152 @@ index 0000000..23975e1
 +    }
 +
 +    private fun wordsOf(name: String): List<String> {
-+        // "Allahabad High Court UPESSC Result" and
-+        // "allahabad-high-court-upessc-result" must match: split on anything
-+        // that is not a letter or digit.
++        // "Allahabad High Court UPESSC Result",
++        // "allahabad-high-court-upessc-result" and an EXIF Description
++        // holding the slug must all match: split on anything that is
++        // not a letter or digit.
 +        return name.lowercase()
 +            .split(Regex("[^a-z0-9]+"))
 +            .filter { it.isNotEmpty() }
 +    }
 +}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
+index 89d9b5f..94c10bd 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
+@@ -15,6 +15,7 @@ import android.preference.PreferenceManager
+ import android.text.Editable
+ import android.text.TextUtils
+ import android.view.DragEvent
++import android.view.LayoutInflater
+ import android.view.Menu
+ import android.view.MenuItem
+ import android.view.View
+@@ -23,6 +24,7 @@ import android.view.ViewGroup.MarginLayoutParams
+ import android.webkit.MimeTypeMap
+ import android.widget.FrameLayout
+ import android.widget.ImageView
++import android.widget.TextView
+ import android.widget.Toast
+ import androidx.activity.OnBackPressedCallback
+ import androidx.activity.result.ActivityResult
+@@ -387,6 +389,8 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
+ 
+     @Inject lateinit var publishPostImmediatelyUseCase: PublishPostImmediatelyUseCase
+ 
++    @Inject lateinit var getCategoriesUseCase: GetCategoriesUseCase
++
+     @Inject lateinit var xPostsCapabilityChecker: XPostsCapabilityChecker
+ 
+     @Inject lateinit var crashLogging: CrashLogging
+@@ -1759,7 +1763,7 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
+             SecondaryEditorAction.PUBLISH_NOW -> {
+                 analyticsTrackerWrapper.track(Stat.EDITOR_POST_PUBLISH_TAPPED)
+                 publishPostImmediatelyUseCase.updatePostToPublishImmediately((editPostRepository), isNewPost)
+-                showPrepublishingNudgeBottomSheet()
++                showPublishChecklist()
+                 return true
+             }
+ 
+@@ -1862,7 +1866,7 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
+         when (primaryAction) {
+             PrimaryEditorAction.PUBLISH_NOW -> {
+                 analyticsTrackerWrapper.track(Stat.EDITOR_POST_PUBLISH_TAPPED)
+-                showPrepublishingNudgeBottomSheet()
++                showPublishChecklist()
+                 return
+             }
+ 
+@@ -2196,6 +2200,89 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
+         }
+     }
+ 
++    /**
++     * Right News: pre-publish checklist popup. Tapping Publish first
++     * saves the editor content through the normal save path — so the
++     * Desh Raj Meta autofill (slug/tags/categories) and the auto
++     * featured image have already run — then shows what will actually
++     * be published: slug, tags and categories with a check/cross mark,
++     * and the uploaded featured photo itself. Post Settings (left)
++     * opens Post Settings from here, Publish (right) publishes, and
++     * the cross button at the top-right closes without publishing.
++     */
++    private fun showPublishChecklist() {
++        editPostNavigationViewModel.navigateTo(EditPostDestination.Editor)
++        ActivityUtils.hideKeyboard(this)
++        updateAndSavePostAsync(object : OnPostUpdatedFromUIListener {
++            override fun onPostUpdatedFromUI(updatePostResult: UpdatePostResult) {
++                if (!isFinishing && !isDestroyed) {
++                    showPublishChecklistDialog()
++                }
++            }
++        })
++    }
++
++    private fun showPublishChecklistDialog() {
++        val post = editPostRepository.getPost() ?: return
++        val view = LayoutInflater.from(this)
++            .inflate(R.layout.dialog_publish_checklist, null)
++        val slug = post.slug.orEmpty().trim()
++        view.findViewById<TextView>(R.id.publish_checklist_slug).text =
++            if (slug.isNotEmpty()) {
++                getString(R.string.publish_checklist_slug_set, slug)
++            } else {
++                getString(R.string.publish_checklist_slug_missing)
++            }
++        val tags = post.tagNameList.filter { it.isNotBlank() }
++        view.findViewById<TextView>(R.id.publish_checklist_tags).text =
++            if (tags.isNotEmpty()) {
++                getString(R.string.publish_checklist_tags_set, tags.joinToString(", "))
++            } else {
++                getString(R.string.publish_checklist_tags_missing)
++            }
++        val categories = getCategoriesUseCase.getPostCategoriesString(editPostRepository, siteModel)
++        view.findViewById<TextView>(R.id.publish_checklist_categories).text =
++            if (categories.isNotBlank()) {
++                getString(R.string.publish_checklist_categories_set, categories)
++            } else {
++                getString(R.string.publish_checklist_categories_missing)
++            }
++        // The uploaded featured photo itself (local file while it is
++        // uploading, remote thumbnail once set) — the same state the
++        // Post Settings screen shows.
++        val featuredImageState = featuredImageHelper.createCurrentFeaturedImageState(siteModel, post)
++        val photoUri = featuredImageState.mediaUri
++        val photoImage = view.findViewById<ImageView>(R.id.publish_checklist_photo_image)
++        if (!photoUri.isNullOrBlank()) {
++            view.findViewById<TextView>(R.id.publish_checklist_photo).text =
++                getString(R.string.publish_checklist_photo_set)
++            photoImage.visibility = View.VISIBLE
++            imageManager.load(photoImage, ImageType.IMAGE, photoUri, ImageView.ScaleType.CENTER_CROP)
++        } else {
++            view.findViewById<TextView>(R.id.publish_checklist_photo).text =
++                getString(R.string.publish_checklist_photo_missing)
++            photoImage.visibility = View.GONE
++        }
++        val dialog = MaterialAlertDialogBuilder(this)
++            .setView(view)
++            .create()
++        view.findViewById<View>(R.id.publish_checklist_close).setOnClickListener {
++            dialog.dismiss()
++        }
++        view.findViewById<View>(R.id.publish_checklist_post_settings).setOnClickListener {
++            dialog.dismiss()
++            editPostSettingsFragment?.refreshViews()
++            ActivityUtils.hideKeyboard(this)
++            editPostNavigationViewModel.navigateTo(EditPostDestination.Settings)
++        }
++        view.findViewById<View>(R.id.publish_checklist_publish).setOnClickListener {
++            dialog.dismiss()
++            uploadPost(true)
++            incrementInteractions(Stat.APP_REVIEWS_EVENT_INCREMENTED_BY_PUBLISHING_POST_OR_PAGE)
++        }
++        dialog.show()
++    }
++
+     private fun showPrepublishingNudgeBottomSheet() {
+         editPostNavigationViewModel.navigateTo(EditPostDestination.Editor)
+         ActivityUtils.hideKeyboard(this)
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java
 index 777a82e..8f0c65b 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java
@@ -2836,10 +3155,19 @@ index 63d5fa8..2245ad5 100644
      }
  }
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/SelectCategoriesActivity.java b/WordPress/src/main/java/org/wordpress/android/ui/posts/SelectCategoriesActivity.java
-index d2f3a33..b62bd7c 100644
+index d2f3a33..ae96198 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/SelectCategoriesActivity.java
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/SelectCategoriesActivity.java
-@@ -35,6 +35,7 @@ import org.wordpress.android.fluxc.store.TaxonomyStore.OnTermUploaded;
+@@ -18,6 +18,8 @@ import androidx.appcompat.widget.Toolbar;
+ import androidx.fragment.app.Fragment;
+ import androidx.fragment.app.FragmentTransaction;
+ 
++import com.google.android.material.tabs.TabLayout;
++
+ import org.greenrobot.eventbus.Subscribe;
+ import org.greenrobot.eventbus.ThreadMode;
+ import org.wordpress.android.R;
+@@ -35,6 +37,7 @@ import org.wordpress.android.fluxc.store.TaxonomyStore.OnTermUploaded;
  import org.wordpress.android.fluxc.store.TaxonomyStore.RemoteTermPayload;
  import org.wordpress.android.models.CategoryNode;
  import org.wordpress.android.ui.main.BaseAppCompatActivity;
@@ -2847,63 +3175,138 @@ index d2f3a33..b62bd7c 100644
  import org.wordpress.android.util.NetworkUtils;
  import org.wordpress.android.util.ToastUtils;
  import org.wordpress.android.util.ToastUtils.Duration;
-@@ -45,7 +46,9 @@ import org.wordpress.android.util.helpers.SwipeToRefreshHelper.RefreshListener;
+@@ -45,7 +48,10 @@ import org.wordpress.android.util.helpers.SwipeToRefreshHelper.RefreshListener;
  import org.wordpress.android.util.widgets.CustomSwipeRefreshLayout;
  
  import java.util.ArrayList;
-+import java.util.HashMap;
++import java.util.Collections;
++import java.util.Comparator;
  import java.util.HashSet;
-+import java.util.List;
++import java.util.Map;
  
  import javax.inject.Inject;
  
-@@ -171,6 +174,8 @@ public class SelectCategoriesActivity extends BaseAppCompatActivity {
+@@ -61,6 +67,10 @@ public class SelectCategoriesActivity extends BaseAppCompatActivity {
+     private SwipeToRefreshHelper mSwipeToRefreshHelper;
+     private HashSet<Long> mSelectedCategories;
+     private ArrayList<CategoryNode> mCategoryLevels;
++    // Right News: Recent tab (most-used categories first) is shown by
++    // default; the Default tab is the full category tree. Selection is
++    // shared between the tabs via mSelectedCategories.
++    private boolean mShowRecentCategories = true;
+     private LongSparseArray<Integer> mCategoryRemoteIdsToListPositions = new LongSparseArray<>();
+     private SiteModel mSite;
+ 
+@@ -108,6 +118,8 @@ public class SelectCategoriesActivity extends BaseAppCompatActivity {
+ 
+         setTitle(getResources().getString(R.string.select_categories));
+ 
++        setupCategoryTabs();
++
+         mListView = (ListView) findViewById(android.R.id.list);
+         mListScrollPositionManager = new ListScrollPositionManager(mListView, false);
+         mListView.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+@@ -164,13 +176,51 @@ public class SelectCategoriesActivity extends BaseAppCompatActivity {
+         super.onDestroy();
+     }
+ 
++    private void setupCategoryTabs() {
++        TabLayout tabLayout = findViewById(R.id.category_tab_layout);
++        tabLayout.addTab(tabLayout.newTab().setText(R.string.category_tab_recent));
++        tabLayout.addTab(tabLayout.newTab().setText(R.string.category_tab_default));
++        // Recent is the default tab when the picker opens.
++        tabLayout.getTabAt(0).select();
++        tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
++            @Override
++            public void onTabSelected(TabLayout.Tab tab) {
++                boolean showRecent = tab.getPosition() == 0;
++                if (showRecent == mShowRecentCategories) {
++                    return;
++                }
++                // Keep the checked state shared between the tabs.
++                updateSelectedCategoryList();
++                mShowRecentCategories = showRecent;
++                populateCategoryList();
++                mListView.setSelection(0);
++            }
++
++            @Override
++            public void onTabUnselected(TabLayout.Tab tab) {
++            }
++
++            @Override
++            public void onTabReselected(TabLayout.Tab tab) {
++            }
++        });
++    }
++
+     private boolean isCategoryListEmpty() {
+         return mListView.getAdapter() == null || mListView.getAdapter().isEmpty();
+     }
+ 
      private void populateCategoryList() {
          CategoryNode categoryTree = CategoryNode.createCategoryTreeFromList(mTaxonomyStore.getCategoriesForSite(mSite));
-         mCategoryLevels = CategoryNode.getSortedListOfCategoriesFromRoot(categoryTree);
-+        // Right News: most recently used categories first ("Haal ki categories upar").
-+        mCategoryLevels = orderWithRecentCategoriesFirst(mCategoryLevels);
+-        mCategoryLevels = CategoryNode.getSortedListOfCategoriesFromRoot(categoryTree);
++        ArrayList<CategoryNode> allCategories = CategoryNode.getSortedListOfCategoriesFromRoot(categoryTree);
++        // Right News: the Recent tab shows the most-used categories
++        // first; the Default tab is the full tree, exactly as before.
++        mCategoryLevels = mShowRecentCategories
++                ? orderByUsageFrequency(allCategories)
++                : allCategories;
++        // Rebuilt for the visible tab: stale positions from the other
++        // tab must not check the wrong rows.
++        mCategoryRemoteIdsToListPositions.clear();
          for (int i = 0; i < mCategoryLevels.size(); i++) {
              mCategoryRemoteIdsToListPositions.put(mCategoryLevels.get(i).getCategoryId(), i);
          }
-@@ -187,6 +192,37 @@ public class SelectCategoriesActivity extends BaseAppCompatActivity {
+@@ -187,6 +237,37 @@ public class SelectCategoriesActivity extends BaseAppCompatActivity {
          mListScrollPositionManager.restoreScrollOffset();
      }
  
 +    /**
-+     * Right News: puts the most recently used categories at the top of the
-+     * picker (in recency order), followed by the rest in tree order. Each
-+     * category appears once — recent ones are moved, not duplicated — so
-+     * the position map and the checked state stay consistent.
++     * Right News: the Recent tab — categories ordered by how much they
++     * are used, most-used first (ties keep tree order). Only categories
++     * that have been used are listed; before any usage is recorded the
++     * full list is shown so the picker is never empty. Each category
++     * appears once, so the position map and checked state stay
++     * consistent with the Default tab.
 +     */
-+    private ArrayList<CategoryNode> orderWithRecentCategoriesFirst(ArrayList<CategoryNode> categories) {
-+        List<Long> recentIds = DeshRajPrefs.getRecentCategoryIds(this);
-+        if (recentIds.isEmpty()) {
++    private ArrayList<CategoryNode> orderByUsageFrequency(ArrayList<CategoryNode> categories) {
++        final Map<Long, Integer> usageCounts = DeshRajPrefs.getCategoryUsageCounts(this);
++        ArrayList<CategoryNode> used = new ArrayList<>();
++        for (CategoryNode node : categories) {
++            Integer count = usageCounts.get(node.getCategoryId());
++            if (count != null && count > 0) {
++                used.add(node);
++            }
++        }
++        if (used.isEmpty()) {
 +            return categories;
 +        }
-+        HashMap<Long, CategoryNode> byId = new HashMap<>();
-+        for (CategoryNode node : categories) {
-+            byId.put(node.getCategoryId(), node);
-+        }
-+        ArrayList<CategoryNode> ordered = new ArrayList<>();
-+        for (Long id : recentIds) {
-+            CategoryNode node = byId.get(id);
-+            if (node != null) {
-+                ordered.add(node);
++        Collections.sort(used, new Comparator<CategoryNode>() {
++            @Override
++            public int compare(CategoryNode left, CategoryNode right) {
++                int leftCount = usageCounts.get(left.getCategoryId());
++                int rightCount = usageCounts.get(right.getCategoryId());
++                return Integer.compare(rightCount, leftCount);
 +            }
-+        }
-+        HashSet<Long> recentSet = new HashSet<>(recentIds);
-+        for (CategoryNode node : categories) {
-+            if (!recentSet.contains(node.getCategoryId())) {
-+                ordered.add(node);
-+            }
-+        }
-+        return ordered;
++        });
++        return used;
 +    }
 +
      private void showAddCategoryFragment() {
          FragmentTransaction ft = getSupportFragmentManager().beginTransaction();
          Fragment prev = getSupportFragmentManager().findFragmentByTag("dialog");
+@@ -252,6 +333,9 @@ public class SelectCategoriesActivity extends BaseAppCompatActivity {
+     }
+ 
+     private void updateSelectedCategoryList() {
++        if (mCategoryLevels == null) {
++            return;
++        }
+         SparseBooleanArray selectedItems = mListView.getCheckedItemPositions();
+         for (int i = 0; i < selectedItems.size(); i++) {
+             if (selectedItems.keyAt(i) >= mCategoryLevels.size()) {
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/TagsFragment.java b/WordPress/src/main/java/org/wordpress/android/ui/posts/TagsFragment.java
 index a93ac81..61a7557 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/TagsFragment.java
@@ -3137,10 +3540,10 @@ index 2706800..d647a66 100644
          postCardType: String,
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajModificationActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajModificationActivity.kt
 new file mode 100644
-index 0000000..99d8532
+index 0000000..e3b50ca
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajModificationActivity.kt
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,93 @@
 +package org.wordpress.android.ui.prefs
 +
 +import android.content.ClipData
@@ -3195,8 +3598,8 @@ index 0000000..99d8532
 +    }
 +
 +    // Toggle 1 shows the meta syntax example (in a box, with a Copy button)
-+    // when ON; toggle 2 shows the photo-mode choice (slug name / old-to-new)
-+    // when ON; toggle 3 is the Author Stats master switch. States persist
++    // when ON; toggle 2 is Auto featured image (slug file name, then EXIF
++    // tag); toggle 3 is the Author Stats master switch. States persist
 +    // via DeshRajPrefs.
 +    private fun setupToggles() {
 +        with(binding) {
@@ -3210,23 +3613,9 @@ index 0000000..99d8532
 +            deshRajMetaCopyButton.setOnClickListener { copyMetaExample() }
 +
 +            autoFeaturedImageSwitch.isChecked = deshRajPrefs.isAutoFeaturedImageEnabled()
-+            autoFeaturedImageModeGroup.isVisible = autoFeaturedImageSwitch.isChecked
-+            when (deshRajPrefs.getAutoFeaturedImageMode()) {
-+                DeshRajPrefs.AutoFeaturedImageMode.SLUG_NAME -> autoFeaturedImageModeSlug.isChecked = true
-+                DeshRajPrefs.AutoFeaturedImageMode.OLD_TO_NEW -> autoFeaturedImageModeOldToNew.isChecked = true
-+            }
 +            autoFeaturedImageRow.setOnClickListener { autoFeaturedImageSwitch.toggle() }
 +            autoFeaturedImageSwitch.setOnCheckedChangeListener { _, isChecked ->
 +                deshRajPrefs.setAutoFeaturedImageEnabled(isChecked)
-+                autoFeaturedImageModeGroup.isVisible = isChecked
-+            }
-+            autoFeaturedImageModeGroup.setOnCheckedChangeListener { _, checkedId ->
-+                when (checkedId) {
-+                    R.id.auto_featured_image_mode_slug ->
-+                        deshRajPrefs.setAutoFeaturedImageMode(DeshRajPrefs.AutoFeaturedImageMode.SLUG_NAME)
-+                    R.id.auto_featured_image_mode_old_to_new ->
-+                        deshRajPrefs.setAutoFeaturedImageMode(DeshRajPrefs.AutoFeaturedImageMode.OLD_TO_NEW)
-+                }
 +            }
 +
 +            authorStatsSwitch.isChecked = deshRajPrefs.isAuthorStatsEnabled()
@@ -3250,10 +3639,10 @@ index 0000000..99d8532
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt
 new file mode 100644
-index 0000000..0f93802
+index 0000000..ab69b8d
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,151 @@
 +package org.wordpress.android.ui.prefs
 +
 +import android.content.Context
@@ -3264,7 +3653,7 @@ index 0000000..0f93802
 +
 +/**
 + * Right News: "Desh Raj Modification" settings — ON/OFF toggles for the
-+ * custom features of this build, shown in a section at the top of the
++ * custom features of this build, shown on their own screen from the
 + * Me tab. Stored in a dedicated SharedPreferences file so the toggles
 + * survive app restarts. All features default to ON (current behaviour).
 + *
@@ -3272,17 +3661,14 @@ index 0000000..0f93802
 + *   categories) is applied to the post on save. When OFF, the block is
 + *   still removed from the content, but nothing is applied to the post.
 + * - Auto featured image: a photo from the Download folder is attached
-+ *   as the featured image on save. Mode [AutoFeaturedImageMode.SLUG_NAME]
-+ *   (default) picks the newest photo named after the post slug;
-+ *   [AutoFeaturedImageMode.OLD_TO_NEW] picks, oldest first, the first
-+ *   unused photo sharing ANY meaningful word with the news (title, slug,
-+ *   tags or category; loose keyword matching — filler words like "me",
-+ *   "ki", "aur" never match); if none matches, nothing is attached.
-+ *   Used photos are tracked by MediaStore ID (see [markPhotoUsed]).
++ *   as the featured image on save, matched by the post slug — first by
++ *   file name (slug words separated by spaces), and if no file name
++ *   matches, by the slug written in the photo's EXIF tag (Description /
++ *   XPKeywords / UserComment). No match, nothing is attached.
 + * - Author Stats: the Author Stats card on My Site and the Author Stats
-+ *   screen (site-wide and per-author post totals from the site's own
-+ *   wp-json API). The master switch for the whole feature — when OFF the
-+ *   card is hidden regardless of the Personalize toggle / 3-dot state.
++ *   screen (post totals from the site's own wp-json API). The master
++ *   switch for the whole feature — when OFF the card is hidden
++ *   regardless of the Personalize toggle / 3-dot state.
 + * The Post Settings button is always shown and the empty paragraph left
 + * behind after the meta block is removed is always stripped — those two
 + * have no toggle (Desh: useless).
@@ -3291,11 +3677,6 @@ index 0000000..0f93802
 +class DeshRajPrefs @Inject constructor(
 +    @ApplicationContext private val context: Context
 +) {
-+    enum class AutoFeaturedImageMode {
-+        SLUG_NAME,
-+        OLD_TO_NEW
-+    }
-+
 +    private val prefs: SharedPreferences by lazy {
 +        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 +    }
@@ -3322,56 +3703,14 @@ index 0000000..0f93802
 +        prefs.edit().putBoolean(KEY_AUTHOR_STATS_ENABLED, enabled).apply()
 +    }
 +
-+    fun getAutoFeaturedImageMode(): AutoFeaturedImageMode {
-+        val raw = prefs.getString(KEY_AUTO_FEATURED_IMAGE_MODE, null)
-+        return try {
-+            if (raw == null) AutoFeaturedImageMode.SLUG_NAME else AutoFeaturedImageMode.valueOf(raw)
-+        } catch (e: IllegalArgumentException) {
-+            AutoFeaturedImageMode.SLUG_NAME
-+        }
-+    }
-+
-+    fun setAutoFeaturedImageMode(mode: AutoFeaturedImageMode) {
-+        prefs.edit().putString(KEY_AUTO_FEATURED_IMAGE_MODE, mode.name).apply()
-+    }
-+
 +    /**
-+     * MediaStore IDs of photos already used by the old-to-new featured
-+     * image mode. Tracked by ID (not filename): a deleted photo simply
-+     * is not found any more, and a re-downloaded photo with the same
-+     * name gets a new ID and can be used again. A photo stays "used"
-+     * even if its post's featured image is removed later.
++     * Recently used tags ("Haal ki categories upar" for tags): the last
++     * [MAX_RECENT_ITEMS] tag names used on a saved post, most recent
++     * first. Stored as a newline-joined string so the order survives —
++     * a StringSet would not keep it. Recorded on every save (see
++     * ApplyPostMetaUseCase); the tag picker shows those tags first.
 +     */
-+    fun getUsedPhotoIds(): Set<Long> =
-+        prefs.getStringSet(KEY_USED_PHOTO_IDS, emptySet())
-+            ?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
-+
-+    fun markPhotoUsed(mediaStoreId: Long) {
-+        val updated = getUsedPhotoIds().toMutableSet()
-+        updated.add(mediaStoreId)
-+        prefs.edit()
-+            .putStringSet(KEY_USED_PHOTO_IDS, updated.map { it.toString() }.toSet())
-+            .apply()
-+    }
-+
-+    /**
-+     * Recently used categories/tags ("Haal ki categories upar"): the last
-+     * [MAX_RECENT_ITEMS] category IDs / tag names used on a saved post,
-+     * most recent first. Stored as a single joined string (comma for IDs,
-+     * newline for tag names) so the order survives — a StringSet would not
-+     * keep it. Recorded on every save (see ApplyPostMetaUseCase); the
-+     * category/tag pickers read them and show those items first.
-+     */
-+    fun getRecentCategoryIds(): List<Long> = getRecentCategoryIds(context)
-+
 +    fun getRecentTagNames(): List<String> = getRecentTagNames(context)
-+
-+    fun recordRecentCategories(categoryIds: List<Long>) {
-+        val clean = categoryIds.filter { it > 0 }.distinct()
-+        if (clean.isEmpty()) return
-+        val updated = (clean + getRecentCategoryIds()).distinct().take(MAX_RECENT_ITEMS)
-+        prefs.edit().putString(KEY_RECENT_CATEGORY_IDS, updated.joinToString(",")).apply()
-+    }
 +
 +    fun recordRecentTags(tagNames: List<String>) {
 +        val clean = tagNames.map { it.trim() }.filter { it.isNotEmpty() }
@@ -3380,16 +3719,41 @@ index 0000000..0f93802
 +        prefs.edit().putString(KEY_RECENT_TAG_NAMES, updated.joinToString("\n")).apply()
 +    }
 +
++    /**
++     * Per-category usage counts for the category picker's Recent tab
++     * (most-used category on top). Incremented on post save (see
++     * ApplyPostMetaUseCase), once per post + category set: the editor
++     * saves repeatedly while typing, and the same post with the same
++     * categories must not inflate the counts on every autosave.
++     */
++    fun recordCategoryUsage(postLocalId: Int, categoryIds: List<Long>) {
++        val clean = categoryIds.filter { it > 0 }.distinct()
++        if (clean.isEmpty()) return
++        val signature = "$postLocalId:${clean.sorted().joinToString(",")}"
++        if (prefs.getString(KEY_LAST_COUNTED_CATEGORIES, null) == signature) return
++        val counts = getCategoryUsageCounts(context).toMutableMap()
++        for (id in clean) {
++            counts[id] = (counts[id] ?: 0) + 1
++        }
++        prefs.edit()
++            .putString(KEY_CATEGORY_USAGE_COUNTS, serializeUsageCounts(counts))
++            .putString(KEY_LAST_COUNTED_CATEGORIES, signature)
++            .apply()
++    }
++
 +    companion object {
 +        private const val PREFS_NAME = "desh_raj_modification"
 +        private const val KEY_DESH_RAJ_META_ENABLED = "desh_raj_meta_enabled"
 +        private const val KEY_AUTO_FEATURED_IMAGE_ENABLED = "auto_featured_image_enabled"
 +        private const val KEY_AUTHOR_STATS_ENABLED = "author_stats_enabled"
-+        private const val KEY_AUTO_FEATURED_IMAGE_MODE = "auto_featured_image_mode"
-+        private const val KEY_USED_PHOTO_IDS = "used_photo_ids"
 +        private const val KEY_RECENT_CATEGORY_IDS = "recent_category_ids"
 +        private const val KEY_RECENT_TAG_NAMES = "recent_tag_names"
++        private const val KEY_CATEGORY_USAGE_COUNTS = "category_usage_counts"
++        private const val KEY_LAST_COUNTED_CATEGORIES = "last_counted_categories"
 +        private const val MAX_RECENT_ITEMS = 5
++
++        private fun serializeUsageCounts(counts: Map<Long, Int>): String =
++            counts.entries.joinToString(",") { "${it.key}:${it.value}" }
 +
 +        /**
 +         * Static readers for the category/tag pickers, which use the old
@@ -3397,17 +3761,36 @@ index 0000000..0f93802
 +         * read the same SharedPreferences file directly.
 +         */
 +        @JvmStatic
-+        fun getRecentCategoryIds(context: Context): List<Long> {
-+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-+                .getString(KEY_RECENT_CATEGORY_IDS, null) ?: return emptyList()
-+            return raw.split(",").mapNotNull { it.trim().toLongOrNull() }
-+        }
-+
-+        @JvmStatic
 +        fun getRecentTagNames(context: Context): List<String> {
 +            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 +                .getString(KEY_RECENT_TAG_NAMES, null) ?: return emptyList()
 +            return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
++        }
++
++        /**
++         * Category ID -> times used, for the picker's Recent tab. On
++         * first use (no counts stored yet) the counts are seeded from
++         * the old recent-categories list — most recent category gets
++         * the highest seed — so the tab is useful from day one.
++         */
++        @JvmStatic
++        fun getCategoryUsageCounts(context: Context): Map<Long, Int> {
++            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++            val raw = prefs.getString(KEY_CATEGORY_USAGE_COUNTS, null)
++            if (raw.isNullOrBlank()) {
++                val recentIds = prefs.getString(KEY_RECENT_CATEGORY_IDS, null)
++                    ?.split(",")?.mapNotNull { it.trim().toLongOrNull() }
++                    ?: emptyList()
++                return recentIds.mapIndexed { index, id ->
++                    id to (recentIds.size - index)
++                }.toMap()
++            }
++            return raw.split(",").mapNotNull { entry ->
++                val parts = entry.split(":")
++                val id = parts.getOrNull(0)?.trim()?.toLongOrNull()
++                val count = parts.getOrNull(1)?.trim()?.toIntOrNull()
++                if (id != null && count != null) id to count else null
++            }.toMap()
 +        }
 +    }
 +}
@@ -3700,7 +4083,7 @@ index 0000000..6bc94a0
 +</LinearLayout>
 diff --git a/WordPress/src/main/res/layout/author_stats_screen_header.xml b/WordPress/src/main/res/layout/author_stats_screen_header.xml
 new file mode 100644
-index 0000000..1106531
+index 0000000..cbb7bfa
 --- /dev/null
 +++ b/WordPress/src/main/res/layout/author_stats_screen_header.xml
 @@ -0,0 +1,174 @@
@@ -3708,7 +4091,7 @@ index 0000000..1106531
 +<!-- Right News: header of the Author Stats screen (first item of the post
 +     list) — the selected author's total for the selected period as a big
 +     number, the change vs the previous period next to it, the bar chart,
-+     and the four site-wide totals (Today Total / Total Current Month /
++     and the selected author's four totals (Today / Current Month /
 +     Last Month / Previous Month), like the VIEWS / VISITORS / LIKES /
 +     COMMENTS row on the Stats screen. -->
 +<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -3772,7 +4155,7 @@ index 0000000..1106531
 +                android:layout_height="wrap_content"
 +                android:gravity="center_horizontal"
 +                android:maxLines="2"
-+                android:text="@string/author_stats_today_total"
++                android:text="@string/author_stats_today"
 +                android:textAppearance="?attr/textAppearanceBody2"
 +                android:textColor="?attr/wpColorOnSurfaceMedium" />
 +
@@ -3798,7 +4181,7 @@ index 0000000..1106531
 +                android:layout_height="wrap_content"
 +                android:gravity="center_horizontal"
 +                android:maxLines="2"
-+                android:text="@string/author_stats_total_current_month"
++                android:text="@string/author_stats_current_month"
 +                android:textAppearance="?attr/textAppearanceBody2"
 +                android:textColor="?attr/wpColorOnSurfaceMedium" />
 +
@@ -3880,10 +4263,10 @@ index 0000000..1106531
 +</LinearLayout>
 diff --git a/WordPress/src/main/res/layout/desh_raj_modification_activity.xml b/WordPress/src/main/res/layout/desh_raj_modification_activity.xml
 new file mode 100644
-index 0000000..32f675e
+index 0000000..e533e4f
 --- /dev/null
 +++ b/WordPress/src/main/res/layout/desh_raj_modification_activity.xml
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,137 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -3994,29 +4377,6 @@ index 0000000..32f675e
 +
 +            </LinearLayout>
 +
-+            <RadioGroup
-+                android:id="@+id/auto_featured_image_mode_group"
-+                android:layout_width="match_parent"
-+                android:layout_height="wrap_content"
-+                android:layout_marginHorizontal="@dimen/me_list_row_padding_horizontal"
-+                android:layout_marginBottom="@dimen/margin_medium"
-+                android:orientation="vertical"
-+                android:visibility="gone">
-+
-+                <com.google.android.material.radiobutton.MaterialRadioButton
-+                    android:id="@+id/auto_featured_image_mode_slug"
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:text="@string/desh_raj_auto_featured_image_mode_slug" />
-+
-+                <com.google.android.material.radiobutton.MaterialRadioButton
-+                    android:id="@+id/auto_featured_image_mode_old_to_new"
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:text="@string/desh_raj_auto_featured_image_mode_old_to_new" />
-+
-+            </RadioGroup>
-+
 +            <!-- Right News: Author Stats master switch — OFF hides the
 +                 whole feature (card + screen), regardless of the
 +                 Personalize toggle / 3-dot state. -->
@@ -4044,6 +4404,122 @@ index 0000000..32f675e
 +    </androidx.core.widget.NestedScrollView>
 +
 +</androidx.coordinatorlayout.widget.CoordinatorLayout>
+diff --git a/WordPress/src/main/res/layout/dialog_publish_checklist.xml b/WordPress/src/main/res/layout/dialog_publish_checklist.xml
+new file mode 100644
+index 0000000..58c8c3e
+--- /dev/null
++++ b/WordPress/src/main/res/layout/dialog_publish_checklist.xml
+@@ -0,0 +1,110 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Right News: pre-publish checklist popup — slug/tags/categories with
++     check/cross marks, the uploaded featured photo itself, Post Settings
++     (left) and Publish (right) buttons, and a cross button at the
++     top-right corner to close without publishing. -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    xmlns:tools="http://schemas.android.com/tools"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:orientation="vertical"
++    android:paddingStart="@dimen/margin_extra_large"
++    android:paddingEnd="@dimen/margin_extra_large"
++    android:paddingTop="@dimen/margin_large"
++    android:paddingBottom="@dimen/margin_large">
++
++    <RelativeLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content">
++
++        <com.google.android.material.textview.MaterialTextView
++            android:id="@+id/publish_checklist_title"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_alignParentStart="true"
++            android:layout_centerVertical="true"
++            android:text="@string/publish_checklist_title"
++            android:textAppearance="?attr/textAppearanceSubtitle1"
++            android:textStyle="bold" />
++
++        <ImageButton
++            android:id="@+id/publish_checklist_close"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_alignParentEnd="true"
++            android:layout_centerVertical="true"
++            android:background="?attr/selectableItemBackgroundBorderless"
++            android:contentDescription="@string/publish_checklist_close"
++            android:src="@drawable/ic_close_white_24dp"
++            app:tint="?attr/wpColorOnSurfaceMedium" />
++
++    </RelativeLayout>
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/publish_checklist_slug"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="@dimen/margin_medium"
++        android:textAppearance="?attr/textAppearanceBody1"
++        tools:text="✓ Slug: shimla-barfbari-paryatak-bheed" />
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/publish_checklist_tags"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="@dimen/margin_small"
++        android:textAppearance="?attr/textAppearanceBody1"
++        tools:text="✓ Tags: Shimla Snowfall, Tourism" />
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/publish_checklist_categories"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="@dimen/margin_small"
++        android:textAppearance="?attr/textAppearanceBody1"
++        tools:text="✓ Categories: Himachal, National" />
++
++    <com.google.android.material.textview.MaterialTextView
++        android:id="@+id/publish_checklist_photo"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="@dimen/margin_small"
++        android:textAppearance="?attr/textAppearanceBody1"
++        tools:text="✓ Photo" />
++
++    <ImageView
++        android:id="@+id/publish_checklist_photo_image"
++        android:layout_width="match_parent"
++        android:layout_height="180dp"
++        android:layout_marginTop="@dimen/margin_small"
++        android:contentDescription="@string/publish_checklist_photo"
++        android:scaleType="centerCrop"
++        android:visibility="gone"
++        tools:visibility="visible" />
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="@dimen/margin_large"
++        android:orientation="horizontal">
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/publish_checklist_post_settings"
++            style="@style/Widget.MaterialComponents.Button.TextButton"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:text="@string/post_settings" />
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/publish_checklist_publish"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="@dimen/margin_medium"
++            android:layout_weight="1"
++            android:text="@string/button_publish" />
++
++    </LinearLayout>
++
++</LinearLayout>
 diff --git a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml b/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
 index 62262e4..3017fbd 100644
 --- a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
@@ -4343,15 +4819,16 @@ index 95b328b..ec1f030 100644
                  android:layout_width="match_parent"
 diff --git a/WordPress/src/main/res/layout/my_site_author_stats_card.xml b/WordPress/src/main/res/layout/my_site_author_stats_card.xml
 new file mode 100644
-index 0000000..0ab6844
+index 0000000..561ac4d
 --- /dev/null
 +++ b/WordPress/src/main/res/layout/my_site_author_stats_card.xml
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,182 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- Right News: Author Stats card — 2x2 grid mirroring the Today's Stats
-+     card (same styles, dividers and 3-dot menu position). Top-left Today
-+     Total, top-right Total Current Month, bottom-left Last Month,
-+     bottom-right Previous Month. No date button on the card. -->
++     card (same styles, dividers and 3-dot menu position). Top-left Author
++     Today (the logged-in author's posts today), top-right All Author
++     Today, bottom-left Current Month, bottom-right Last Month. No date
++     button on the card. -->
 +<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:app="http://schemas.android.com/apk/res-auto"
 +    xmlns:tools="http://schemas.android.com/tools"
@@ -4365,37 +4842,37 @@ index 0000000..0ab6844
 +        android:layout_height="wrap_content">
 +
 +        <androidx.constraintlayout.widget.ConstraintLayout
-+            android:id="@+id/today_total_layout"
++            android:id="@+id/author_today_layout"
 +            android:layout_width="0dp"
 +            android:layout_height="wrap_content"
 +            android:layout_marginStart="@dimen/margin_extra_large"
 +            android:layout_marginTop="@dimen/margin_large"
-+            app:layout_constraintEnd_toStartOf="@+id/current_month_layout"
++            app:layout_constraintEnd_toStartOf="@+id/all_author_today_layout"
 +            app:layout_constraintStart_toStartOf="parent"
 +            app:layout_constraintTop_toBottomOf="@+id/my_site_toolbar">
 +
 +            <com.google.android.material.textview.MaterialTextView
-+                android:id="@+id/today_total_title"
++                android:id="@+id/author_today_title"
 +                style="@style/MySiteTodaysStatsCardStatTitle"
 +                android:layout_width="0dp"
 +                android:layout_height="wrap_content"
-+                android:text="@string/author_stats_today_total"
++                android:text="@string/author_stats_author_today"
 +                app:layout_constraintEnd_toEndOf="parent"
 +                app:layout_constraintStart_toStartOf="parent"
 +                app:layout_constraintTop_toTopOf="parent" />
 +
 +            <org.wordpress.android.widgets.MaterialTextViewWithNumerals
-+                android:id="@+id/today_total_count"
++                android:id="@+id/author_today_count"
 +                style="@style/MySiteTodaysStatsCardStatCountText"
 +                android:layout_width="0dp"
 +                android:layout_height="wrap_content"
 +                app:layout_constraintEnd_toEndOf="parent"
 +                app:layout_constraintStart_toStartOf="parent"
-+                app:layout_constraintTop_toBottomOf="@+id/today_total_title"
++                app:layout_constraintTop_toBottomOf="@+id/author_today_title"
 +                tools:text="123" />
 +
 +            <View
-+                android:id="@+id/vertical_divider_today_total"
++                android:id="@+id/vertical_divider_author_today"
 +                android:layout_width="1dp"
 +                android:layout_height="0dp"
 +                android:background="@color/gray_20"
@@ -4406,21 +4883,52 @@ index 0000000..0ab6844
 +        </androidx.constraintlayout.widget.ConstraintLayout>
 +
 +        <androidx.constraintlayout.widget.ConstraintLayout
-+            android:id="@+id/current_month_layout"
++            android:id="@+id/all_author_today_layout"
 +            android:layout_width="0dp"
 +            android:layout_height="wrap_content"
 +            android:layout_marginStart="@dimen/margin_extra_large"
 +            android:layout_marginTop="@dimen/margin_large"
 +            app:layout_constraintEnd_toEndOf="parent"
-+            app:layout_constraintStart_toEndOf="@+id/today_total_layout"
++            app:layout_constraintStart_toEndOf="@+id/author_today_layout"
 +            app:layout_constraintTop_toBottomOf="@+id/my_site_toolbar">
++
++            <com.google.android.material.textview.MaterialTextView
++                android:id="@+id/all_author_today_title"
++                style="@style/MySiteTodaysStatsCardStatTitle"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:text="@string/author_stats_all_author_today"
++                app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toStartOf="parent"
++                app:layout_constraintTop_toTopOf="parent" />
++
++            <org.wordpress.android.widgets.MaterialTextViewWithNumerals
++                android:id="@+id/all_author_today_count"
++                style="@style/MySiteTodaysStatsCardStatCountText"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toStartOf="parent"
++                app:layout_constraintTop_toBottomOf="@+id/all_author_today_title"
++                tools:text="1,234" />
++        </androidx.constraintlayout.widget.ConstraintLayout>
++
++        <androidx.constraintlayout.widget.ConstraintLayout
++            android:id="@+id/current_month_layout"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="@dimen/margin_extra_large"
++            android:layout_marginTop="@dimen/margin_large"
++            app:layout_constraintEnd_toStartOf="@+id/last_month_layout"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toBottomOf="@+id/author_today_layout">
 +
 +            <com.google.android.material.textview.MaterialTextView
 +                android:id="@+id/current_month_title"
 +                style="@style/MySiteTodaysStatsCardStatTitle"
 +                android:layout_width="0dp"
 +                android:layout_height="wrap_content"
-+                android:text="@string/author_stats_total_current_month"
++                android:text="@string/author_stats_current_month"
 +                app:layout_constraintEnd_toEndOf="parent"
 +                app:layout_constraintStart_toStartOf="parent"
 +                app:layout_constraintTop_toTopOf="parent" />
@@ -4433,7 +4941,17 @@ index 0000000..0ab6844
 +                app:layout_constraintEnd_toEndOf="parent"
 +                app:layout_constraintStart_toStartOf="parent"
 +                app:layout_constraintTop_toBottomOf="@+id/current_month_title"
-+                tools:text="1,234" />
++                tools:text="1,000" />
++
++            <View
++                android:id="@+id/vertical_divider_current_month"
++                android:layout_width="1dp"
++                android:layout_height="0dp"
++                android:background="@color/gray_20"
++                app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintTop_toTopOf="parent"
++                app:layout_constraintBottom_toBottomOf="parent" />
++
 +        </androidx.constraintlayout.widget.ConstraintLayout>
 +
 +        <androidx.constraintlayout.widget.ConstraintLayout
@@ -4442,9 +4960,9 @@ index 0000000..0ab6844
 +            android:layout_height="wrap_content"
 +            android:layout_marginStart="@dimen/margin_extra_large"
 +            android:layout_marginTop="@dimen/margin_large"
-+            app:layout_constraintEnd_toStartOf="@+id/previous_month_layout"
-+            app:layout_constraintStart_toStartOf="parent"
-+            app:layout_constraintTop_toBottomOf="@+id/today_total_layout">
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toEndOf="@+id/current_month_layout"
++            app:layout_constraintTop_toBottomOf="@+id/all_author_today_layout">
 +
 +            <com.google.android.material.textview.MaterialTextView
 +                android:id="@+id/last_month_title"
@@ -4464,47 +4982,6 @@ index 0000000..0ab6844
 +                app:layout_constraintEnd_toEndOf="parent"
 +                app:layout_constraintStart_toStartOf="parent"
 +                app:layout_constraintTop_toBottomOf="@+id/last_month_title"
-+                tools:text="1,000" />
-+
-+            <View
-+                android:id="@+id/vertical_divider_last_month"
-+                android:layout_width="1dp"
-+                android:layout_height="0dp"
-+                android:background="@color/gray_20"
-+                app:layout_constraintEnd_toEndOf="parent"
-+                app:layout_constraintTop_toTopOf="parent"
-+                app:layout_constraintBottom_toBottomOf="parent" />
-+
-+        </androidx.constraintlayout.widget.ConstraintLayout>
-+
-+        <androidx.constraintlayout.widget.ConstraintLayout
-+            android:id="@+id/previous_month_layout"
-+            android:layout_width="0dp"
-+            android:layout_height="wrap_content"
-+            android:layout_marginStart="@dimen/margin_extra_large"
-+            android:layout_marginTop="@dimen/margin_large"
-+            app:layout_constraintEnd_toEndOf="parent"
-+            app:layout_constraintStart_toEndOf="@+id/last_month_layout"
-+            app:layout_constraintTop_toBottomOf="@+id/current_month_layout">
-+
-+            <com.google.android.material.textview.MaterialTextView
-+                android:id="@+id/previous_month_title"
-+                style="@style/MySiteTodaysStatsCardStatTitle"
-+                android:layout_width="0dp"
-+                android:layout_height="wrap_content"
-+                android:text="@string/author_stats_previous_month"
-+                app:layout_constraintEnd_toEndOf="parent"
-+                app:layout_constraintStart_toStartOf="parent"
-+                app:layout_constraintTop_toTopOf="parent" />
-+
-+            <org.wordpress.android.widgets.MaterialTextViewWithNumerals
-+                android:id="@+id/previous_month_count"
-+                style="@style/MySiteTodaysStatsCardStatCountText"
-+                android:layout_width="0dp"
-+                android:layout_height="wrap_content"
-+                app:layout_constraintEnd_toEndOf="parent"
-+                app:layout_constraintStart_toStartOf="parent"
-+                app:layout_constraintTop_toBottomOf="@+id/previous_month_title"
 +                tools:text="990" />
 +
 +        </androidx.constraintlayout.widget.ConstraintLayout>
@@ -4523,7 +5000,7 @@ index 0000000..0ab6844
 +            android:id="@+id/card_footer_padding"
 +            android:layout_width="match_parent"
 +            android:layout_height="@dimen/margin_large"
-+            app:layout_constraintTop_toBottomOf="@+id/last_month_layout" />
++            app:layout_constraintTop_toBottomOf="@+id/current_month_layout" />
 +
 +    </androidx.constraintlayout.widget.ConstraintLayout>
 +
@@ -4595,6 +5072,36 @@ index 0000000..94cbe49
 +    </androidx.constraintlayout.widget.ConstraintLayout>
 +
 +</com.google.android.material.card.MaterialCardView>
+diff --git a/WordPress/src/main/res/layout/select_categories.xml b/WordPress/src/main/res/layout/select_categories.xml
+index 45f4a3b..f589a56 100644
+--- a/WordPress/src/main/res/layout/select_categories.xml
++++ b/WordPress/src/main/res/layout/select_categories.xml
+@@ -1,6 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ 
+ <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
+     xmlns:tools="http://schemas.android.com/tools"
+     android:layout_width="match_parent"
+     android:layout_height="match_parent"
+@@ -8,6 +9,17 @@
+ 
+     <include layout="@layout/toolbar_main" />
+ 
++    <!-- Right News: Recent (most-used first, selected by default) and
++         Default (full category tree) tabs, like the Author Stats
++         author tabs. -->
++    <com.google.android.material.tabs.TabLayout
++        android:id="@+id/category_tab_layout"
++        android:layout_width="match_parent"
++        android:layout_height="48dp"
++        android:background="@drawable/bottom_divider_background"
++        app:tabGravity="fill"
++        app:tabMode="fixed" />
++
+     <FrameLayout
+         android:layout_width="match_parent"
+         android:layout_height="match_parent">
 diff --git a/WordPress/src/main/res/menu/dashboard_card_author_stats_menu.xml b/WordPress/src/main/res/menu/dashboard_card_author_stats_menu.xml
 new file mode 100644
 index 0000000..0e9c3fe
@@ -4689,10 +5196,10 @@ index 160d404..a98731c 100644
 +
  </menu>
 diff --git a/WordPress/src/main/res/values/strings.xml b/WordPress/src/main/res/values/strings.xml
-index 443a5b8..42beefd 100644
+index 443a5b8..b46a7f6 100644
 --- a/WordPress/src/main/res/values/strings.xml
 +++ b/WordPress/src/main/res/values/strings.xml
-@@ -2713,6 +2713,34 @@
+@@ -2713,6 +2713,46 @@
      <!--Me-->
      <string name="me_profile_photo">Profile Photo</string>
      <string name="me_btn_app_settings">App Settings</string>
@@ -4701,8 +5208,6 @@ index 443a5b8..42beefd 100644
 +    <string name="desh_raj_meta_title">Desh Raj Meta</string>
 +    <string name="desh_raj_meta_example">Desh Raj Meta\nslug: shimla-barfbari-paryatak-bheed\ntags: Shimla Snowfall, Tourism\ncategories: Himachal, National</string>
 +    <string name="desh_raj_auto_featured_image_title">Auto featured image</string>
-+    <string name="desh_raj_auto_featured_image_mode_slug">Slug naam wali photo</string>
-+    <string name="desh_raj_auto_featured_image_mode_old_to_new">Old to new (agli photo)</string>
 +    <string name="desh_raj_meta_copy">Copy</string>
 +    <string name="desh_raj_meta_copied">Copied</string>
 +    <string name="desh_raj_author_stats_title">Author Stats</string>
@@ -4713,8 +5218,9 @@ index 443a5b8..42beefd 100644
 +    <string name="author_stats_no_posts_period">No posts in this period</string>
 +    <string name="author_stats_post_not_found">Post not found</string>
 +    <string name="author_stats_today">Today</string>
-+    <string name="author_stats_today_total">Today Total</string>
-+    <string name="author_stats_total_current_month">Total Current Month</string>
++    <string name="author_stats_author_today">Author Today</string>
++    <string name="author_stats_all_author_today">All Author Today</string>
++    <string name="author_stats_current_month">Current Month</string>
 +    <string name="author_stats_last_month">Last Month</string>
 +    <string name="author_stats_previous_month">Previous Month</string>
 +    <string name="author_stats_posts">Posts</string>
@@ -4724,10 +5230,23 @@ index 443a5b8..42beefd 100644
 +    <string name="author_stats_period_months">Months</string>
 +    <string name="author_stats_period_years">Years</string>
 +    <string name="author_stats_more_content_description">Author stats more</string>
++    <string name="category_tab_recent">Recent</string>
++    <string name="category_tab_default">Default</string>
++    <string name="publish_checklist_title">Publish checklist</string>
++    <string name="publish_checklist_close">Close</string>
++    <string name="publish_checklist_slug_set">✓ Slug: %1$s</string>
++    <string name="publish_checklist_slug_missing">✗ Slug: nahi hai</string>
++    <string name="publish_checklist_tags_set">✓ Tags: %1$s</string>
++    <string name="publish_checklist_tags_missing">✗ Tags: nahi hai</string>
++    <string name="publish_checklist_categories_set">✓ Categories: %1$s</string>
++    <string name="publish_checklist_categories_missing">✗ Categories: nahi hai</string>
++    <string name="publish_checklist_photo">Photo</string>
++    <string name="publish_checklist_photo_set">✓ Photo</string>
++    <string name="publish_checklist_photo_missing">✗ Photo: nahi mili</string>
      <string name="me_btn_experimental_features">Experimental Features</string>
      <string name="me_btn_help_and_support">Help &amp; Support</string>
      <string name="me_btn_share">Share WordPress with a friend</string>
-@@ -4424,6 +4452,8 @@ translators: %s: Select control option value e.g: "Auto, 25%". -->
+@@ -4424,6 +4464,8 @@ translators: %s: Select control option value e.g: "Auto, 25%". -->
      <string name="personalization_screen_tab_shortcuts_inactive_shortcuts">Inactive Shortcuts</string>
      <string name="personalization_screen_stats_card_title" translatable="false">@string/my_site_todays_stat_card_title</string>
      <string name="personalization_screen_stats_card_description">Views, Visitors and likes</string>
@@ -4776,10 +5295,10 @@ index a53d61c..76b9864 100644
              preferenceUtilsWrapper,
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt
 new file mode 100644
-index 0000000..6c72f6d
+index 0000000..5a67253
 --- /dev/null
 +++ b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,534 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import org.junit.Assert.assertEquals
@@ -4889,7 +5408,7 @@ index 0000000..6c72f6d
 +    fun `endpoint urls match the Blogger page fetch pattern`() {
 +        val apiBase = "https://example.com/wp-json/wp/v2"
 +        assertEquals(
-+            "https://example.com/wp-json/wp/v2/users?per_page=100&_fields=id,name",
++            "https://example.com/wp-json/wp/v2/users?per_page=100&_fields=id,name,slug",
 +            AuthorStatsApi.usersUrl(apiBase)
 +        )
 +        assertEquals(
@@ -4926,12 +5445,19 @@ index 0000000..6c72f6d
 +    }
 +
 +    @Test
-+    fun `parseAuthors reads id and name`() {
++    fun `parseAuthors reads id name and slug`() {
 +        val repository = AuthorStatsRepository()
 +        val authors = repository.parseAuthors(
-+            "[{\"id\":1,\"name\":\"Desh Raj\"},{\"id\":2,\"name\":\"Anurag\"}]"
++            "[{\"id\":1,\"name\":\"Desh Raj\",\"slug\":\"deshrajdesoo\"}," +
++                "{\"id\":2,\"name\":\"Anurag\",\"slug\":\"anurag\"}]"
 +        )
-+        assertEquals(listOf(AuthorStatsAuthor(1, "Desh Raj"), AuthorStatsAuthor(2, "Anurag")), authors)
++        assertEquals(
++            listOf(
++                AuthorStatsAuthor(1, "Desh Raj", "deshrajdesoo"),
++                AuthorStatsAuthor(2, "Anurag", "anurag")
++            ),
++            authors
++        )
 +    }
 +
 +    @Test
@@ -5154,9 +5680,10 @@ index 0000000..6c72f6d
 +        val kolkata = TimeZone.getTimeZone("Asia/Kolkata")
 +        val millis = 1796963400000L // 2026-12-11 10:00 IST
 +        val days = AuthorStatsApi.chartBucketBounds(kolkata, millis, AuthorStatsPeriod.DAYS)
-+        assertEquals(14, days.size)
++        // Days shows the last 7 days, not 14.
++        assertEquals(7, days.size)
 +        assertEquals(
-+            Pair("2026-11-28T00:00:00", "2026-11-28T23:59:59"),
++            Pair("2026-12-05T00:00:00", "2026-12-05T23:59:59"),
 +            days.first()
 +        )
 +        assertEquals(
@@ -5247,6 +5774,63 @@ index 0000000..6c72f6d
 +            ),
 +            tied
 +        )
++    }
++
++    @Test
++    fun `findLoggedInAuthor matches by user id first then username slug`() {
++        val authors = listOf(
++            AuthorStatsAuthor(275890785, "Desh Raj", "deshrajdesoo"),
++            AuthorStatsAuthor(282878462, "Anurag", "anurag")
++        )
++        assertEquals(
++            authors[0],
++            AuthorStatsApi.findLoggedInAuthor(authors, 275890785L, "someoneelse")
++        )
++        assertEquals(
++            authors[0],
++            AuthorStatsApi.findLoggedInAuthor(authors, 0L, "DeshRajDesoo")
++        )
++        assertEquals(
++            null,
++            AuthorStatsApi.findLoggedInAuthor(authors, 999L, "nobody")
++        )
++        assertEquals(
++            null,
++            AuthorStatsApi.findLoggedInAuthor(authors, 0L, null)
++        )
++    }
++
++    @Test
++    fun `chartAxisLabels gives start and end labels per period`() {
++        val kolkata = TimeZone.getTimeZone("Asia/Kolkata")
++        val millis = 1796963400000L // 2026-12-11 10:00 IST
++        assertEquals(
++            Pair("5 Dec 2026", "11 Dec 2026"),
++            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.DAYS)
++        )
++        assertEquals(
++            Pair("00:00", "23:00"),
++            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.HOURS)
++        )
++        assertEquals(
++            Pair("Jan 2026", "Dec 2026"),
++            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.MONTHS)
++        )
++        assertEquals(
++            Pair("2022", "2026"),
++            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.YEARS)
++        )
++    }
++
++    @Test
++    fun `yAxisTicks and formatAxisValue give Stats style scale numbers`() {
++        assertEquals(listOf(0), AuthorStatsApi.yAxisTicks(0))
++        assertEquals(listOf(0, 20, 40, 60), AuthorStatsApi.yAxisTicks(50))
++        assertEquals(listOf(0, 50, 100, 150), AuthorStatsApi.yAxisTicks(130))
++        assertEquals(listOf(0, 500, 1000, 1500), AuthorStatsApi.yAxisTicks(1200))
++        assertEquals("600", AuthorStatsApi.formatAxisValue(600))
++        assertEquals("1.2k", AuthorStatsApi.formatAxisValue(1200))
++        assertEquals("2k", AuthorStatsApi.formatAxisValue(2000))
 +    }
 +}
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/PostMetaParserTest.kt
