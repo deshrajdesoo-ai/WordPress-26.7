@@ -4266,6 +4266,19 @@ index 60773b8..d163358 100644
                      statsGranularity = statsGranularity
                  )
              )
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModel.kt b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModel.kt
+index 91aa5db..c95d43c 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModel.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModel.kt
+@@ -90,7 +90,7 @@ class ViewsWidgetListViewModel
+         val previousItem = periods.getOrNull(position + 1)
+         val isCurrentDay = position == 0
+         val startValue = if (isWideView) MILLION else ONE_THOUSAND
+-        val uiModel = overviewMapper.buildTitle(selectedItem, previousItem, 0, isCurrentDay, startValue)
++        val uiModel = overviewMapper.buildTitle(selectedItem, previousItem, 0, startValue)
+ 
+         val key = if (isCurrentDay) {
+             resourceProvider.getString(R.string.stats_insights_today_stats)
 diff --git a/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt b/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt
 index d3ff992..e99e59d 100644
 --- a/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt
@@ -6905,6 +6918,19 @@ index a87582f..7995e87 100644
  
          // buildChange is called twice: for change and unformattedChange
          verify(percentFormatter, times(2)).format(value = 3.0F, rounding = HALF_UP)
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCaseTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCaseTest.kt
+index 0197ebd..26929a8 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCaseTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCaseTest.kt
+@@ -87,7 +87,7 @@ class PostDayViewsUseCaseTest : BaseUnitTest() {
+         )
+         whenever(statsSiteProvider.siteModel).thenReturn(site)
+         whenever(statsPostProvider.postId).thenReturn(postId)
+-        whenever(mapper.buildTitle(any(), isNull(), any())).thenReturn(title)
++        whenever(mapper.buildTitle(any(), isNull())).thenReturn(title)
+         whenever(resourceProvider.getString(R.string.stats_loading_card)).thenReturn("Loading")
+     }
+ 
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapperTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapperTest.kt
 index 8f3d3b9..fa6ebed 100644
 --- a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapperTest.kt
@@ -7004,6 +7030,47 @@ index 8f3d3b9..fa6ebed 100644
      }
  
      @Test
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCaseTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCaseTest.kt
+index 8b83e8e..9a821b6 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCaseTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCaseTest.kt
+@@ -109,7 +109,7 @@ class OverviewUseCaseTest : BaseUnitTest() {
+         )
+         site.siteId = siteId
+         whenever(statsSiteProvider.siteModel).thenReturn(site)
+-        whenever(overviewMapper.buildTitle(any(), isNull(), any(), any(), any(), any())).thenReturn(title)
++        whenever(overviewMapper.buildTitle(any(), isNull(), any(), any(), any())).thenReturn(title)
+         whenever(overviewMapper.buildChart(any(), any(), any(), any(), any(), any())).thenReturn(listOf(barChartItem))
+         whenever(overviewMapper.buildColumns(any(), any(), any())).thenReturn(columns)
+         whenever(resourceProvider.getString(R.string.stats_loading_card)).thenReturn("Loading")
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModelTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModelTest.kt
+index 975f011..9e29e47 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModelTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/widget/views/ViewsWidgetListViewModelTest.kt
+@@ -95,7 +95,6 @@ class ViewsWidgetListViewModelTest {
+                 isNull(),
+                 any(),
+                 any(),
+-                any(),
+                 any()
+             )
+         ).thenReturn(ValueItem(firstViews.toString(), 0, false, change, state = POSITIVE, contentDescription = change))
+@@ -105,7 +104,6 @@ class ViewsWidgetListViewModelTest {
+                 eq(dates[0]),
+                 any(),
+                 any(),
+-                any(),
+                 any()
+             )
+         ).thenReturn(ValueItem(todayViews.toString(), 0, true, change, state = NEGATIVE, contentDescription = change))
+@@ -115,7 +113,6 @@ class ViewsWidgetListViewModelTest {
+                 eq(dates[1]),
+                 any(),
+                 any(),
+-                any(),
+                 any()
+             )
+         ).thenReturn(ValueItem(todayViews.toString(), 0, true, change, state = NEUTRAL, contentDescription = change))
 diff --git a/WordPress/src/test/java/org/wordpress/android/util/LiveDataUtilsTest.kt b/WordPress/src/test/java/org/wordpress/android/util/LiveDataUtilsTest.kt
 index 3b68cd3..7643546 100644
 --- a/WordPress/src/test/java/org/wordpress/android/util/LiveDataUtilsTest.kt
