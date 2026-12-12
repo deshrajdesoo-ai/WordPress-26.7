@@ -2386,7 +2386,7 @@ index 0000000..58c5581
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 new file mode 100644
-index 0000000..2dd2839
+index 0000000..a73d73b
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/AutoFeaturedImageUseCase.kt
 @@ -0,0 +1,201 @@
@@ -2423,7 +2423,7 @@ index 0000000..2dd2839
 + *    "allahabad-high-court-upessc-result" matches too.
 + * 2. Photo tag (fallback when no file name matches): Desh writes the
 + *    post slug into the photo's EXIF Description field. The app reads
-+ *    Description first, then XPKeywords, then UserComment, and matches
++ *    Description first, then UserComment, and matches
 + *    the slug with the same normalisation. Untagged photos never match.
 + *
 + * No match means nothing happens: Desh picks the photo himself.
@@ -2498,8 +2498,9 @@ index 0000000..2dd2839
 +    }
 +
 +    // Newest Downloads photo whose EXIF tag matches the slug. The tag
-+    // is read from Description first, then XPKeywords, then
-+    // UserComment, so whichever field Desh's tool writes works.
++    // is read from Description first, then UserComment, so whichever
++    // field Desh's tool writes works. (AndroidX ExifInterface does not
++    // parse XPKeywords, so that field cannot be read here.)
 +    private fun findByExifTag(photos: List<PhotoCandidate>, slug: String): PhotoCandidate? {
 +        val expectedWords = wordsOf(slug)
 +        if (expectedWords.isEmpty()) return null
@@ -2514,14 +2515,13 @@ index 0000000..2dd2839
 +                val exif = ExifInterface(input)
 +                listOfNotNull(
 +                    exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION),
-+                    exif.getAttribute(ExifInterface.TAG_XP_KEYWORDS),
 +                    exif.getAttribute(ExifInterface.TAG_USER_COMMENT)
 +                )
 +            } ?: emptyList()
 +        } catch (e: Exception) {
 +            // Not every image carries readable EXIF (PNG, WebP, corrupt
 +            // file) — such a photo simply has no tag and never matches.
-+            AppLog.w(AppLog.T.MEDIA, "AutoFeaturedImage: EXIF read failed for $uri", e)
++            AppLog.e(AppLog.T.MEDIA, "AutoFeaturedImage: EXIF read failed for $uri", e)
 +            emptyList()
 +        }
 +    }
@@ -3639,7 +3639,7 @@ index 0000000..e3b50ca
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt
 new file mode 100644
-index 0000000..ab69b8d
+index 0000000..fdea184
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/prefs/DeshRajPrefs.kt
 @@ -0,0 +1,151 @@
@@ -3664,7 +3664,7 @@ index 0000000..ab69b8d
 + *   as the featured image on save, matched by the post slug — first by
 + *   file name (slug words separated by spaces), and if no file name
 + *   matches, by the slug written in the photo's EXIF tag (Description /
-+ *   XPKeywords / UserComment). No match, nothing is attached.
++ *   UserComment). No match, nothing is attached.
 + * - Author Stats: the Author Stats card on My Site and the Author Stats
 + *   screen (post totals from the site's own wp-json API). The master
 + *   switch for the whole feature — when OFF the card is hidden
