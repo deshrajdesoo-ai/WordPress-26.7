@@ -342,10 +342,10 @@ index 11a3bdb..84e57be 100644
          pagesCardViewModelSlice.clearValue()
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsActivity.kt
 new file mode 100644
-index 0000000..d925718
+index 0000000..355f7d8
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsActivity.kt
-@@ -0,0 +1,691 @@
+@@ -0,0 +1,693 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import android.app.DatePickerDialog
@@ -388,6 +388,7 @@ index 0000000..d925718
 +import org.wordpress.android.ui.ActivityLauncher
 +import org.wordpress.android.ui.WPWebViewActivity
 +import org.wordpress.android.ui.main.BaseAppCompatActivity
++import org.wordpress.android.util.extensions.getColorFromAttribute
 +import org.wordpress.android.util.extensions.getSerializableExtraCompat
 +import java.text.SimpleDateFormat
 +import java.util.Calendar
@@ -401,15 +402,17 @@ index 0000000..d925718
 + * the Author Stats card). No WordPress.com login, no WordPress.com stats.
 + *
 + * - Top tabs are the authors' names, highest monthly total first.
-+ * - Period dropdown: Hours / Days / Weeks / Months / Years (default Days).
++ * - Period dropdown: Days / Weeks / Months / Years (default Days).
 + * - Date navigation: date label with < > arrows, past-only; arrows move by
 + *   the selected period, tapping the label opens a date picker.
 + * - Bar chart of the selected author's posts (daily bars for Days,
-+ *   per-week for Weeks, per-month for Months, per-year for Years, hourly
-+ *   for Hours); the selected period's bar is highlighted.
++ *   per-week for Weeks, per-month for Months, per-year for Years);
++ *   the selected period's bar is highlighted.
 + * - Big number: the selected author's total for the selected period.
 + * - Delta: change vs the previous period (absolute + percent; no percent
-+ *   when the previous period is 0).
++ *   when the previous period is 0), shown at the top-right like the
++ *   Stats screen — green when positive, red when negative, unchanged
++ *   colour when equal.
 + * - Below: the selected author's four totals (Today / Current Month /
 + *   Last Month / Previous Month), then the selected author's posts for the
 + *   selected period — newest first, numbered old-to-new (oldest is 1).
@@ -548,7 +551,6 @@ index 0000000..d925718
 +
 +    private fun periodName(period: AuthorStatsPeriod): String {
 +        return when (period) {
-+            AuthorStatsPeriod.HOURS -> getString(R.string.author_stats_period_hours)
 +            AuthorStatsPeriod.DAYS -> getString(R.string.author_stats_period_days)
 +            AuthorStatsPeriod.WEEKS -> getString(R.string.author_stats_period_weeks)
 +            AuthorStatsPeriod.MONTHS -> getString(R.string.author_stats_period_months)
@@ -572,10 +574,6 @@ index 0000000..d925718
 +                val picked = Calendar.getInstance(timezone)
 +                picked.set(year, month, day, 0, 0, 0)
 +                picked.set(Calendar.MILLISECOND, 0)
-+                if (period == AuthorStatsPeriod.HOURS) {
-+                    // Hours keeps the selected hour, only the day changes.
-+                    picked.set(Calendar.HOUR_OF_DAY, calendar.get(Calendar.HOUR_OF_DAY))
-+                }
 +                anchorMillis = picked.timeInMillis
 +                updateDateNav()
 +                loadStats()
@@ -604,16 +602,6 @@ index 0000000..d925718
 +    private fun periodLabel(): String {
 +        val timezone = siteTimezone()
 +        return when (period) {
-+            AuthorStatsPeriod.HOURS -> {
-+                val hourFormat = SimpleDateFormat("HH:00", Locale.getDefault())
-+                hourFormat.timeZone = timezone
-+                val dayText = if (isToday()) {
-+                    getString(R.string.author_stats_today)
-+                } else {
-+                    dayFormat().format(anchorMillis)
-+                }
-+                "$dayText, ${hourFormat.format(anchorMillis)}"
-+            }
 +            AuthorStatsPeriod.DAYS -> {
 +                if (isToday()) getString(R.string.author_stats_today) else dayFormat().format(anchorMillis)
 +            }
@@ -822,6 +810,7 @@ index 0000000..d925718
 +                headerAdapter.bind(
 +                    bigNumber = current,
 +                    deltaText = AuthorStatsApi.formatDelta(current, previous),
++                    deltaState = AuthorStatsApi.deltaState(current, previous),
 +                    chartValues = bucketCounts,
 +                    chartStartLabel = axisStartLabel,
 +                    chartEndLabel = axisEndLabel,
@@ -919,6 +908,7 @@ index 0000000..d925718
 +        RecyclerView.Adapter<AuthorStatsHeaderAdapter.ViewHolder>() {
 +        private var bigNumber: Int = 0
 +        private var deltaText: String = ""
++        private var deltaState: AuthorStatsDeltaState = AuthorStatsDeltaState.NEUTRAL
 +        private var chartValues: List<Int> = emptyList()
 +        private var chartStartLabel: String = ""
 +        private var chartEndLabel: String = ""
@@ -927,6 +917,7 @@ index 0000000..d925718
 +        fun bind(
 +            bigNumber: Int,
 +            deltaText: String,
++            deltaState: AuthorStatsDeltaState,
 +            chartValues: List<Int>,
 +            chartStartLabel: String,
 +            chartEndLabel: String,
@@ -934,6 +925,7 @@ index 0000000..d925718
 +        ) {
 +            this.bigNumber = bigNumber
 +            this.deltaText = deltaText
++            this.deltaState = deltaState
 +            this.chartValues = chartValues
 +            this.chartStartLabel = chartStartLabel
 +            this.chartEndLabel = chartEndLabel
@@ -962,6 +954,16 @@ index 0000000..d925718
 +            fun bind() = with(binding) {
 +                authorStatsBigNumber.text = bigNumber.toString()
 +                authorStatsDelta.text = deltaText
++                // Minus red, plus green, equal unchanged — the same
++                // colours the stock Stats screen uses for its delta.
++                val deltaColorAttr = when (deltaState) {
++                    AuthorStatsDeltaState.POSITIVE -> R.attr.wpColorSuccess
++                    AuthorStatsDeltaState.NEGATIVE -> R.attr.wpColorError
++                    AuthorStatsDeltaState.NEUTRAL -> R.attr.wpColorOnSurfaceMedium
++                }
++                authorStatsDelta.setTextColor(
++                    authorStatsDelta.context.getColorFromAttribute(deltaColorAttr)
++                )
 +                authorStatsChart.setData(chartValues, chartStartLabel, chartEndLabel)
 +                authorStatsTotalToday.text = totals.getOrNull(0)?.toString() ?: "0"
 +                authorStatsTotalCurrentMonth.text = totals.getOrNull(1)?.toString() ?: "0"
@@ -1039,10 +1041,10 @@ index 0000000..d925718
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
 new file mode 100644
-index 0000000..8f65b9d
+index 0000000..ed2d9a1
 --- /dev/null
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApi.kt
-@@ -0,0 +1,747 @@
+@@ -0,0 +1,727 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import com.google.gson.JsonParser
@@ -1212,25 +1214,6 @@ index 0000000..8f65b9d
 +    }
 +
 +    /**
-+     * Bounds for the hour containing [millis], in the site's timezone:
-+     * HH:00:00 through HH:59:59.
-+     */
-+    fun hourBoundsIso(timezone: TimeZone, millis: Long): Pair<String, String> {
-+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
-+        format.timeZone = timezone
-+        val calendar = Calendar.getInstance(timezone)
-+        calendar.timeInMillis = millis
-+        calendar.set(Calendar.MINUTE, 0)
-+        calendar.set(Calendar.SECOND, 0)
-+        calendar.set(Calendar.MILLISECOND, 0)
-+        val after = format.format(calendar.time)
-+        calendar.set(Calendar.MINUTE, 59)
-+        calendar.set(Calendar.SECOND, 59)
-+        val before = format.format(calendar.time)
-+        return after to before
-+    }
-+
-+    /**
 +     * Bounds for the [period] containing [millis], in the site's timezone.
 +     * One entry point for the Author Stats screen's date navigation.
 +     */
@@ -1240,7 +1223,6 @@ index 0000000..8f65b9d
 +        period: AuthorStatsPeriod
 +    ): Pair<String, String> {
 +        return when (period) {
-+            AuthorStatsPeriod.HOURS -> hourBoundsIso(timezone, millis)
 +            AuthorStatsPeriod.DAYS -> dayBoundsIso(timezone, millis)
 +            AuthorStatsPeriod.WEEKS -> weekBoundsIso(timezone, millis)
 +            AuthorStatsPeriod.MONTHS -> monthBoundsIso(timezone, millis)
@@ -1261,7 +1243,6 @@ index 0000000..8f65b9d
 +        val calendar = Calendar.getInstance(timezone)
 +        calendar.timeInMillis = millis
 +        when (period) {
-+            AuthorStatsPeriod.HOURS -> calendar.add(Calendar.HOUR_OF_DAY, delta)
 +            AuthorStatsPeriod.DAYS -> calendar.add(Calendar.DAY_OF_MONTH, delta)
 +            AuthorStatsPeriod.WEEKS -> calendar.add(Calendar.DAY_OF_MONTH, 7 * delta)
 +            AuthorStatsPeriod.MONTHS -> calendar.add(Calendar.MONTH, delta)
@@ -1287,8 +1268,8 @@ index 0000000..8f65b9d
 +
 +    /**
 +     * Chart buckets for the Author Stats screen, oldest first so the last
-+     * bucket is always the selected period: 24 hourly buckets of the
-+     * anchor day, 7 daily buckets ending on the anchor day, 8 weekly
++     * bucket is always the selected period: 7 daily buckets ending on
++     * the anchor day, 8 weekly
 +     * buckets ending on the anchor week, 12 monthly buckets ending on the
 +     * anchor month, 5 yearly buckets ending on the anchor year.
 +     */
@@ -1298,19 +1279,6 @@ index 0000000..8f65b9d
 +        period: AuthorStatsPeriod
 +    ): List<Pair<String, String>> {
 +        return when (period) {
-+            AuthorStatsPeriod.HOURS -> {
-+                val calendar = Calendar.getInstance(timezone)
-+                calendar.timeInMillis = anchorMillis
-+                calendar.set(Calendar.HOUR_OF_DAY, 0)
-+                calendar.set(Calendar.MINUTE, 0)
-+                calendar.set(Calendar.SECOND, 0)
-+                calendar.set(Calendar.MILLISECOND, 0)
-+                val dayStart = calendar.timeInMillis
-+                (0 until HOURS_CHART_BUCKETS).map { hour ->
-+                    val hourMillis = dayStart + hour * MILLIS_PER_HOUR
-+                    hourBoundsIso(timezone, hourMillis)
-+                }
-+            }
 +            AuthorStatsPeriod.DAYS -> {
 +                (DAYS_CHART_BUCKETS - 1 downTo 0).map { back ->
 +                    dayBoundsIso(
@@ -1361,6 +1329,18 @@ index 0000000..8f65b9d
 +        return change to percent
 +    }
 +
++    /**
++     * Colour state for the delta: green when the change is positive,
++     * red when negative, neutral (unchanged colour) when equal.
++     */
++    fun deltaState(current: Int, previous: Int): AuthorStatsDeltaState {
++        return when {
++            current > previous -> AuthorStatsDeltaState.POSITIVE
++            current < previous -> AuthorStatsDeltaState.NEGATIVE
++            else -> AuthorStatsDeltaState.NEUTRAL
++        }
++    }
++
 +    /** "+15 (+15%)", "-10 (-10%)", "+3" (previous was 0), "0 (0%)". */
 +    fun formatDelta(current: Int, previous: Int): String {
 +        val (change, percent) = computeDelta(current, previous)
@@ -1393,17 +1373,15 @@ index 0000000..8f65b9d
 +            .sortedByDescending { monthlyCounts[it.id] ?: 0 }
 +    }
 +
-+    private const val HOURS_CHART_BUCKETS = 24
 +    private const val DAYS_CHART_BUCKETS = 7
 +    private const val WEEKS_CHART_BUCKETS = 8
 +    private const val MONTHS_CHART_BUCKETS = 12
 +    private const val YEARS_CHART_BUCKETS = 5
-+    private const val MILLIS_PER_HOUR = 60L * 60L * 1000L
 +
 +    /**
 +     * Start/end labels shown below the chart, Stats-screen style (the
 +     * first bucket's start on the left, the last bucket's end on the
-+     * right), formatted for the selected [period]: hours for Hours,
++     * right), formatted for the selected [period]:
 +     * "6 Dec 2026" / "12 Dec 2026" for Days and Weeks, "Jan 2026" for
 +     * Months, "2026" for Years. Dates always come from the current
 +     * anchor at runtime — never hardcoded.
@@ -1417,7 +1395,6 @@ index 0000000..8f65b9d
 +        val startIso = buckets.first().first
 +        val endIso = buckets.last().second
 +        val pattern = when (period) {
-+            AuthorStatsPeriod.HOURS -> "HH:00"
 +            AuthorStatsPeriod.DAYS, AuthorStatsPeriod.WEEKS -> "d MMM yyyy"
 +            AuthorStatsPeriod.MONTHS -> "MMM yyyy"
 +            AuthorStatsPeriod.YEARS -> "yyyy"
@@ -1543,14 +1520,19 @@ index 0000000..8f65b9d
 +
 +/**
 + * Periods on the Author Stats screen, like the Stats screen's granularity
-+ * (Hours / Days / Weeks / Months / Years). Default is [DAYS].
++ * (Days / Weeks / Months / Years). Default is [DAYS].
 + */
 +enum class AuthorStatsPeriod {
-+    HOURS,
 +    DAYS,
 +    WEEKS,
 +    MONTHS,
 +    YEARS
++}
++
++enum class AuthorStatsDeltaState {
++    POSITIVE,
++    NEGATIVE,
++    NEUTRAL
 +}
 +
 +data class AuthorStatsAuthor(
@@ -2592,142 +2574,34 @@ index 0000000..a73d73b
 +    }
 +}
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
-index 89d9b5f..94c10bd 100644
+index 89d9b5f..4fb239d 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
 +++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostActivity.kt
-@@ -15,6 +15,7 @@ import android.preference.PreferenceManager
- import android.text.Editable
- import android.text.TextUtils
- import android.view.DragEvent
-+import android.view.LayoutInflater
- import android.view.Menu
- import android.view.MenuItem
- import android.view.View
-@@ -23,6 +24,7 @@ import android.view.ViewGroup.MarginLayoutParams
- import android.webkit.MimeTypeMap
- import android.widget.FrameLayout
- import android.widget.ImageView
-+import android.widget.TextView
- import android.widget.Toast
- import androidx.activity.OnBackPressedCallback
- import androidx.activity.result.ActivityResult
-@@ -387,6 +389,8 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
- 
-     @Inject lateinit var publishPostImmediatelyUseCase: PublishPostImmediatelyUseCase
- 
-+    @Inject lateinit var getCategoriesUseCase: GetCategoriesUseCase
-+
-     @Inject lateinit var xPostsCapabilityChecker: XPostsCapabilityChecker
- 
-     @Inject lateinit var crashLogging: CrashLogging
-@@ -1759,7 +1763,7 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
-             SecondaryEditorAction.PUBLISH_NOW -> {
-                 analyticsTrackerWrapper.track(Stat.EDITOR_POST_PUBLISH_TAPPED)
-                 publishPostImmediatelyUseCase.updatePostToPublishImmediately((editPostRepository), isNewPost)
--                showPrepublishingNudgeBottomSheet()
-+                showPublishChecklist()
-                 return true
-             }
- 
-@@ -1862,7 +1866,7 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
-         when (primaryAction) {
-             PrimaryEditorAction.PUBLISH_NOW -> {
-                 analyticsTrackerWrapper.track(Stat.EDITOR_POST_PUBLISH_TAPPED)
--                showPrepublishingNudgeBottomSheet()
-+                showPublishChecklist()
-                 return
-             }
- 
-@@ -2196,6 +2200,89 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
-         }
-     }
- 
-+    /**
-+     * Right News: pre-publish checklist popup. Tapping Publish first
-+     * saves the editor content through the normal save path — so the
-+     * Desh Raj Meta autofill (slug/tags/categories) and the auto
-+     * featured image have already run — then shows what will actually
-+     * be published: slug, tags and categories with a check/cross mark,
-+     * and the uploaded featured photo itself. Post Settings (left)
-+     * opens Post Settings from here, Publish (right) publishes, and
-+     * the cross button at the top-right closes without publishing.
-+     */
-+    private fun showPublishChecklist() {
-+        editPostNavigationViewModel.navigateTo(EditPostDestination.Editor)
-+        ActivityUtils.hideKeyboard(this)
-+        updateAndSavePostAsync(object : OnPostUpdatedFromUIListener {
-+            override fun onPostUpdatedFromUI(updatePostResult: UpdatePostResult) {
-+                if (!isFinishing && !isDestroyed) {
-+                    showPublishChecklistDialog()
-+                }
-+            }
-+        })
-+    }
-+
-+    private fun showPublishChecklistDialog() {
-+        val post = editPostRepository.getPost() ?: return
-+        val view = LayoutInflater.from(this)
-+            .inflate(R.layout.dialog_publish_checklist, null)
-+        val slug = post.slug.orEmpty().trim()
-+        view.findViewById<TextView>(R.id.publish_checklist_slug).text =
-+            if (slug.isNotEmpty()) {
-+                getString(R.string.publish_checklist_slug_set, slug)
-+            } else {
-+                getString(R.string.publish_checklist_slug_missing)
-+            }
-+        val tags = post.tagNameList.filter { it.isNotBlank() }
-+        view.findViewById<TextView>(R.id.publish_checklist_tags).text =
-+            if (tags.isNotEmpty()) {
-+                getString(R.string.publish_checklist_tags_set, tags.joinToString(", "))
-+            } else {
-+                getString(R.string.publish_checklist_tags_missing)
-+            }
-+        val categories = getCategoriesUseCase.getPostCategoriesString(editPostRepository, siteModel)
-+        view.findViewById<TextView>(R.id.publish_checklist_categories).text =
-+            if (categories.isNotBlank()) {
-+                getString(R.string.publish_checklist_categories_set, categories)
-+            } else {
-+                getString(R.string.publish_checklist_categories_missing)
-+            }
-+        // The uploaded featured photo itself (local file while it is
-+        // uploading, remote thumbnail once set) — the same state the
-+        // Post Settings screen shows.
-+        val featuredImageState = featuredImageHelper.createCurrentFeaturedImageState(siteModel, post)
-+        val photoUri = featuredImageState.mediaUri
-+        val photoImage = view.findViewById<ImageView>(R.id.publish_checklist_photo_image)
-+        if (!photoUri.isNullOrBlank()) {
-+            view.findViewById<TextView>(R.id.publish_checklist_photo).text =
-+                getString(R.string.publish_checklist_photo_set)
-+            photoImage.visibility = View.VISIBLE
-+            imageManager.load(photoImage, ImageType.IMAGE, photoUri, ImageView.ScaleType.CENTER_CROP)
-+        } else {
-+            view.findViewById<TextView>(R.id.publish_checklist_photo).text =
-+                getString(R.string.publish_checklist_photo_missing)
-+            photoImage.visibility = View.GONE
-+        }
-+        val dialog = MaterialAlertDialogBuilder(this)
-+            .setView(view)
-+            .create()
-+        view.findViewById<View>(R.id.publish_checklist_close).setOnClickListener {
-+            dialog.dismiss()
-+        }
-+        view.findViewById<View>(R.id.publish_checklist_post_settings).setOnClickListener {
-+            dialog.dismiss()
-+            editPostSettingsFragment?.refreshViews()
-+            ActivityUtils.hideKeyboard(this)
-+            editPostNavigationViewModel.navigateTo(EditPostDestination.Settings)
-+        }
-+        view.findViewById<View>(R.id.publish_checklist_publish).setOnClickListener {
-+            dialog.dismiss()
-+            uploadPost(true)
-+            incrementInteractions(Stat.APP_REVIEWS_EVENT_INCREMENTED_BY_PUBLISHING_POST_OR_PAGE)
-+        }
-+        dialog.show()
-+    }
-+
+@@ -2199,10 +2199,20 @@ class EditPostActivity : BaseAppCompatActivity(), EditorFragmentActivity, Editor
      private fun showPrepublishingNudgeBottomSheet() {
          editPostNavigationViewModel.navigateTo(EditPostDestination.Editor)
          ActivityUtils.hideKeyboard(this)
+-        val delayMs = EditorConstants.PREPUBLISHING_NUDGE_BOTTOM_SHEET_DELAY
+-        showPrepublishingBottomSheetRunnable?.let {
+-            showPrepublishingBottomSheetHandler?.postDelayed(it, delayMs)
+-        }
++        // Right News: save through the normal save path first, so the
++        // Desh Raj Meta autofill (slug/tags/categories) and the auto
++        // featured image have already run when the sheet shows its
++        // Slug / Tags / Categories / Image rows — never stale values.
++        updateAndSavePostAsync(object : OnPostUpdatedFromUIListener {
++            override fun onPostUpdatedFromUI(updatePostResult: UpdatePostResult) {
++                if (!isFinishing && !isDestroyed) {
++                    val delayMs = EditorConstants.PREPUBLISHING_NUDGE_BOTTOM_SHEET_DELAY
++                    showPrepublishingBottomSheetRunnable?.let {
++                        showPrepublishingBottomSheetHandler?.postDelayed(it, delayMs)
++                    }
++                }
++            }
++        })
+     }
+ 
+     private fun uploadPost(publishPost: Boolean) {
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java b/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java
 index 777a82e..8f0c65b 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/posts/EditPostSettingsFragment.java
@@ -3486,6 +3360,520 @@ index c4fc6e4..172dd5b 100644
      }
  
      fun showSavingProgressDialog() {
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingBottomSheetFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingBottomSheetFragment.kt
+index 74415d7..35c463c 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingBottomSheetFragment.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingBottomSheetFragment.kt
+@@ -24,8 +24,10 @@ import org.wordpress.android.fluxc.model.SiteModel
+ import org.wordpress.android.ui.ActivityLauncher
+ import org.wordpress.android.ui.WPBottomSheetDialogFragment
+ import org.wordpress.android.ui.WPWebViewActivity
++import org.wordpress.android.ui.photopicker.MediaPickerLauncher
+ import org.wordpress.android.ui.posts.EditPostSettingsFragment
+ import org.wordpress.android.ui.posts.EditPostSettingsFragment.EditorDataProvider
++import org.wordpress.android.ui.posts.EditorConstants
+ import org.wordpress.android.ui.posts.EditorJetpackSocialViewModel
+ import org.wordpress.android.ui.posts.EditorJetpackSocialViewModel.ActionEvent.OpenEditShareMessage
+ import org.wordpress.android.ui.posts.EditorJetpackSocialViewModel.ActionEvent.OpenSocialConnectionsList
+@@ -46,6 +48,8 @@ import org.wordpress.android.ui.posts.prepublishing.listeners.PrepublishingScree
+ import org.wordpress.android.ui.posts.prepublishing.listeners.PrepublishingSocialViewModelProvider
+ import org.wordpress.android.ui.posts.prepublishing.publishsettings.PrepublishingPublishSettingsFragment
+ import org.wordpress.android.ui.posts.prepublishing.social.PrepublishingSocialFragment
++import org.wordpress.android.ui.posts.PostSettingsInputDialogFragment
++import org.wordpress.android.ui.posts.SelectCategoriesActivity
+ import org.wordpress.android.ui.posts.prepublishing.tags.PrepublishingTagsFragment
+ import org.wordpress.android.ui.posts.sharemessage.EditJetpackSocialShareMessageActivity
+ import org.wordpress.android.ui.posts.sharemessage.EditJetpackSocialShareMessageActivity.Companion.createIntent
+@@ -54,6 +58,7 @@ import org.wordpress.android.util.ActivityUtils
+ import org.wordpress.android.util.KeyboardResizeViewUtil
+ import org.wordpress.android.util.analytics.AnalyticsTrackerWrapper
+ import org.wordpress.android.util.extensions.getParcelableCompat
++import org.wordpress.android.util.extensions.getSerializableExtraCompat
+ import org.wordpress.android.util.extensions.getSerializableCompat
+ import org.wordpress.android.viewmodel.observeEvent
+ import javax.inject.Inject
+@@ -66,12 +71,16 @@ class PrepublishingBottomSheetFragment : WPBottomSheetDialogFragment(),
+ 
+     @Inject
+     internal lateinit var analyticsTrackerWrapper: AnalyticsTrackerWrapper
++
++    @Inject
++    internal lateinit var mediaPickerLauncher: MediaPickerLauncher
+     private lateinit var viewModel: PrepublishingViewModel
+     private lateinit var keyboardResizeViewUtil: KeyboardResizeViewUtil
+ 
+ 
+     private var jetpackSocialViewModel: EditorJetpackSocialViewModel? = null
+     private lateinit var editShareMessageActivityResultLauncher: ActivityResultLauncher<Intent>
++    private lateinit var selectCategoriesActivityResultLauncher: ActivityResultLauncher<Intent>
+ 
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+@@ -93,6 +102,27 @@ class PrepublishingBottomSheetFragment : WPBottomSheetDialogFragment(),
+                 }
+             }
+         }
++
++        // Right News: category picker (RECENT / DEFAULT tabs) launched
++        // from the sheet's Categories row; the result updates the post
++        // model and the sheet row, like Post Settings does.
++        selectCategoriesActivityResultLauncher = registerForActivityResult(
++            ActivityResultContracts.StartActivityForResult()
++        ) { result ->
++            if (result.resultCode == Activity.RESULT_OK) {
++                val categoryIds = result.data
++                    ?.getSerializableExtraCompat<ArrayList<Long>>(
++                        SelectCategoriesActivity.KEY_SELECTED_CATEGORY_IDS
++                    )
++                if (categoryIds != null) {
++                    analyticsTrackerWrapper.track(Stat.EDITOR_POST_CATEGORIES_ADDED)
++                    getEditorHook().editPostRepository.updateAsync({ postModel ->
++                        postModel.setCategoryIdList(categoryIds)
++                        true
++                    }) { _, _ -> refreshHome() }
++                }
++            }
++        }
+     }
+ 
+     override fun onCreateView(
+@@ -272,7 +302,62 @@ class PrepublishingBottomSheetFragment : WPBottomSheetDialogFragment(),
+     }
+ 
+     override fun onActionClicked(actionType: ActionType, bundle: Bundle?) {
+-        viewModel.onActionClicked(actionType, bundle)
++        // Right News: Slug / Categories / Image rows edit in place from
++        // the sheet (same flows as Post Settings) instead of navigating
++        // to a prepublishing sub-screen.
++        when (actionType) {
++            ActionType.Action.EditSlug -> showSlugDialog()
++            ActionType.Action.EditCategories -> showCategoriesPicker()
++            ActionType.Action.EditImage -> showFeaturedImagePicker()
++            else -> viewModel.onActionClicked(actionType, bundle)
++        }
++    }
++
++    private fun refreshHome() {
++        (childFragmentManager.findFragmentByTag(PrepublishingHomeFragment.TAG)
++            as? PrepublishingHomeFragment)?.refresh()
++    }
++
++    private fun showSlugDialog() {
++        val repository = getEditorHook().editPostRepository
++        // The same live-apply slug dialog as Post Settings (clear x,
++        // keyboard opens with the dialog, every change applied at once).
++        val dialog = PostSettingsInputDialogFragment.newInstance(
++            repository.slug,
++            getString(R.string.post_settings_slug),
++            getString(R.string.post_settings_slug_dialog_hint),
++            true,
++            false,
++            true
++        )
++        dialog.setPostSettingsInputDialogListener { input ->
++            analyticsTrackerWrapper.track(Stat.EDITOR_POST_SLUG_CHANGED)
++            repository.updateAsync({ postModel ->
++                postModel.setSlug(input)
++                true
++            }) { _, _ -> refreshHome() }
++        }
++        dialog.show(childFragmentManager, PostSettingsInputDialogFragment.TAG)
++    }
++
++    private fun showCategoriesPicker() {
++        val hook = getEditorHook()
++        val intent = Intent(requireActivity(), SelectCategoriesActivity::class.java)
++        intent.putExtra(WordPress.SITE, hook.site)
++        intent.putExtra(EditorConstants.EXTRA_POST_LOCAL_ID, hook.editPostRepository.id)
++        selectCategoriesActivityResultLauncher.launch(intent)
++    }
++
++    private fun showFeaturedImagePicker() {
++        val hook = getEditorHook()
++        // Same featured-image picker as Post Settings; the result is
++        // handled by EditPostActivity (PHOTO_PICKER) and the Image row
++        // refreshes when the sheet resumes.
++        mediaPickerLauncher.showFeaturedImagePicker(
++            requireActivity(),
++            hook.site,
++            hook.editPostRepository.id
++        )
+     }
+ 
+     override fun onSubmitButtonClicked(publishPost: PublishPost) {
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingViewModel.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingViewModel.kt
+index 725130e..87f8dca 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingViewModel.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/PrepublishingViewModel.kt
+@@ -154,6 +154,12 @@ class PrepublishingViewModel @Inject constructor(private val dispatcher: Dispatc
+     private fun handleAction(action: ActionType.Action) {
+         when (action) {
+             ActionType.Action.NavigateToSharingSettings -> _navigateToSharingSettings.postValue(Event(site))
++            // Right News: EditSlug / EditCategories / EditImage are
++            // handled by PrepublishingBottomSheetFragment (dialog /
++            // picker launches); nothing to navigate to here.
++            ActionType.Action.EditSlug,
++            ActionType.Action.EditCategories,
++            ActionType.Action.EditImage -> Unit
+         }
+     }
+ 
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeAdapter.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeAdapter.kt
+index 4640213..f3c2f98 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeAdapter.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeAdapter.kt
+@@ -42,7 +42,7 @@ class PrepublishingHomeAdapter(context: Context) : RecyclerView.Adapter<Prepubli
+                 uiHelpers,
+                 imageManager
+             )
+-            VIEW_TYPE_HOME_ITEM -> PrepublishingHomeListItemViewHolder(parent, uiHelpers)
++            VIEW_TYPE_HOME_ITEM -> PrepublishingHomeListItemViewHolder(parent, uiHelpers, imageManager)
+             VIEW_TYPE_SUBMIT_BUTTON -> PrepublishingSubmitButtonViewHolder(parent, uiHelpers)
+             VIEW_TYPE_SOCIAL_ITEM -> PrepublishingSocialItemViewHolder(parent, uiHelpers)
+             else -> throw NotImplementedError("Unknown ViewType")
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeFragment.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeFragment.kt
+index ea89d63..d10f65e 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeFragment.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeFragment.kt
+@@ -52,6 +52,20 @@ class PrepublishingHomeFragment : Fragment(R.layout.post_prepublishing_home_frag
+         actionClickedListener = null
+     }
+ 
++    override fun onResume() {
++        super.onResume()
++        // Right News: refresh the rows whenever the sheet comes back to
++        // the front (after the slug dialog, category picker or image
++        // picker) so they always show the post's current values.
++        refresh()
++    }
++
++    fun refresh() {
++        if (::viewModel.isInitialized) {
++            viewModel.start(getEditPostRepository(), getSite())
++        }
++    }
++
+     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+         super.onViewCreated(view, savedInstanceState)
+         with(PostPrepublishingHomeFragmentBinding.bind(view)) {
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeItemUiState.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeItemUiState.kt
+index 080079c..c7c3ca1 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeItemUiState.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeItemUiState.kt
+@@ -15,12 +15,14 @@ sealed class PrepublishingHomeItemUiState(
+     val isVisible: Boolean = true
+ ) {
+     data class HomeUiState(
+-        val navigationAction: ActionType.PrepublishingScreenNavigation,
++        val navigationAction: ActionType,
+         @ColorRes val actionTypeColor: Int = R.color.prepublishing_action_type_enabled_color,
+         val actionResult: UiString? = null,
+         @ColorRes val actionResultColor: Int = R.color.prepublishing_action_result_enabled_color,
+         val actionClickable: Boolean,
+-        val onNavigationActionClicked: ((navigationAction: ActionType.PrepublishingScreenNavigation) -> Unit)?
++        val onNavigationActionClicked: ((navigationAction: ActionType) -> Unit)?,
++        // Right News: featured-image thumbnail shown on the Image row.
++        val thumbnailUrl: String? = null
+     ) : PrepublishingHomeItemUiState()
+ 
+     data class HeaderUiState(val siteName: UiStringText, val siteIconUrl: String) :
+@@ -83,8 +85,10 @@ sealed class PrepublishingHomeItemUiState(
+     }
+ 
+     sealed interface ActionType {
++        val textRes: UiStringRes
++
+         sealed class PrepublishingScreenNavigation(
+-            val textRes: UiStringRes,
++            override val textRes: UiStringRes,
+             val prepublishingScreen: PrepublishingScreen,
+         ) : ActionType {
+             object Publish : PrepublishingScreenNavigation(
+@@ -109,8 +113,27 @@ sealed class PrepublishingHomeItemUiState(
+             )
+         }
+ 
+-        sealed class Action : ActionType {
+-            object NavigateToSharingSettings : Action()
++        sealed class Action(override val textRes: UiStringRes) : ActionType {
++            object NavigateToSharingSettings : Action(
++                UiStringRes(R.string.prepublishing_nudges_social_action)
++            )
++
++            // Right News: sheet rows that edit in place instead of
++            // navigating to a prepublishing sub-screen — Slug opens the
++            // Post Settings slug dialog, Categories opens the category
++            // picker (RECENT / DEFAULT tabs), Image opens the featured
++            // image picker. Handled by PrepublishingBottomSheetFragment.
++            object EditSlug : Action(
++                UiStringRes(R.string.prepublishing_nudges_slug_action)
++            )
++
++            object EditCategories : Action(
++                UiStringRes(R.string.prepublishing_nudges_categories_action)
++            )
++
++            object EditImage : Action(
++                UiStringRes(R.string.prepublishing_nudges_image_action)
++            )
+         }
+     }
+ }
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewHolder.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewHolder.kt
+index b50b0d0..59cb58e 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewHolder.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewHolder.kt
+@@ -39,18 +39,36 @@ sealed class PrepublishingHomeViewHolder(
+ ) : RecyclerView.ViewHolder(LayoutInflater.from(parent.context).inflate(layout, parent, false)) {
+     abstract fun onBind(uiState: PrepublishingHomeItemUiState)
+ 
+-    class PrepublishingHomeListItemViewHolder(parentView: ViewGroup, val uiHelpers: UiHelpers) :
++    class PrepublishingHomeListItemViewHolder(
++        parentView: ViewGroup,
++        val uiHelpers: UiHelpers,
++        val imageManager: ImageManager
++    ) :
+         PrepublishingHomeViewHolder(parentView, R.layout.prepublishing_action_list_item) {
+         private val actionType: TextView = itemView.findViewById(R.id.action_type)
+         private val actionResult: TextView = itemView.findViewById(R.id.action_result)
+         private val actionLayout: View = itemView.findViewById(R.id.action_layout)
++        private val actionThumbnail: ImageView = itemView.findViewById(R.id.action_thumbnail)
+ 
+         override fun onBind(uiState: PrepublishingHomeItemUiState) {
+             uiState as HomeUiState
+ 
+             actionType.text = uiHelpers.getTextOfUiString(itemView.context, uiState.navigationAction.textRes)
+-            uiState.actionResult?.let { resultText ->
+-                actionResult.text = uiHelpers.getTextOfUiString(itemView.context, resultText)
++            actionResult.text = uiState.actionResult?.let { resultText ->
++                uiHelpers.getTextOfUiString(itemView.context, resultText)
++            } ?: ""
++            // Right News: featured-image thumbnail on the Image row.
++            val thumbnailUrl = uiState.thumbnailUrl
++            if (thumbnailUrl.isNullOrBlank()) {
++                actionThumbnail.visibility = View.GONE
++            } else {
++                actionThumbnail.visibility = View.VISIBLE
++                imageManager.load(
++                    actionThumbnail,
++                    ImageType.IMAGE,
++                    thumbnailUrl,
++                    ImageView.ScaleType.CENTER_CROP
++                )
+             }
+ 
+             actionLayout.isEnabled = uiState.actionClickable
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewModel.kt b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewModel.kt
+index 30a19c9..d601c41 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewModel.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/posts/prepublishing/home/PrepublishingHomeViewModel.kt
+@@ -11,9 +11,9 @@ import org.wordpress.android.fluxc.model.post.PostStatus
+ import org.wordpress.android.modules.BG_THREAD
+ import org.wordpress.android.ui.posts.EditPostRepository
+ import org.wordpress.android.ui.posts.EditorJetpackSocialViewModel
++import org.wordpress.android.ui.posts.FeaturedImageHelper
+ import org.wordpress.android.ui.posts.GetCategoriesUseCase
+ import org.wordpress.android.ui.posts.GetPostTagsUseCase
+-import org.wordpress.android.ui.posts.PostSettingsUtils
+ import org.wordpress.android.ui.posts.prepublishing.home.PrepublishingHomeItemUiState.ActionType
+ import org.wordpress.android.ui.posts.prepublishing.home.PrepublishingHomeItemUiState.ActionType.PrepublishingScreenNavigation
+ import org.wordpress.android.ui.posts.prepublishing.home.PrepublishingHomeItemUiState.HeaderUiState
+@@ -33,13 +33,12 @@ import javax.inject.Named
+ 
+ class PrepublishingHomeViewModel @Inject constructor(
+     private val getPostTagsUseCase: GetPostTagsUseCase,
+-    private val postSettingsUtils: PostSettingsUtils,
++    private val featuredImageHelper: FeaturedImageHelper,
+     private val getButtonUiStateUseCase: GetButtonUiStateUseCase,
+     private val analyticsTrackerWrapper: AnalyticsTrackerWrapper,
+     private val getCategoriesUseCase: GetCategoriesUseCase,
+     @Named(BG_THREAD) private val bgDispatcher: CoroutineDispatcher
+ ) : ScopedViewModel(bgDispatcher) {
+-    private var isStarted = false
+     private var updateStoryTitleJob: Job? = null
+     private lateinit var editPostRepository: EditPostRepository
+ 
+@@ -67,9 +66,10 @@ class PrepublishingHomeViewModel @Inject constructor(
+ 
+     fun start(editPostRepository: EditPostRepository, site: SiteModel) {
+         this.editPostRepository = editPostRepository
+-        if (isStarted) return
+-        isStarted = true
+-
++        // Right News: rebuild on every start instead of only the first,
++        // so returning to the sheet (from the Tags screen, the slug
++        // dialog, the category picker or the image picker) always shows
++        // the post's current slug/tags/categories/image.
+         setupHomeUiState(editPostRepository, site)
+     }
+ 
+@@ -85,35 +85,71 @@ class PrepublishingHomeViewModel @Inject constructor(
+                 )
+             )
+ 
+-            if (editPostRepository.status != PostStatus.PRIVATE) {
+-                showPublicPost(editPostRepository)
+-            } else {
+-                showPrivatePost(editPostRepository)
+-            }
++            // Right News: Slug / Tags / Categories / Image rows (the
++            // stock Publish Date row is gone) so everything the meta
++            // autofill set can be seen — and changed — right here in
++            // the sheet, without opening Post Settings. Same order as
++            // Post Settings.
++            val slug = editPostRepository.slug.trim()
++            add(
++                HomeUiState(
++                    navigationAction = ActionType.Action.EditSlug,
++                    actionResult = if (slug.isNotEmpty()) {
++                        UiStringText(slug)
++                    } else {
++                        UiStringRes(R.string.prepublishing_nudges_home_slug_not_set)
++                    },
++                    actionClickable = true,
++                    onNavigationActionClicked = ::onActionClicked
++                )
++            )
+ 
+             if (!editPostRepository.isPage) {
+-                showNotSetPost(editPostRepository, site)
+-            } else {
+-                UiStringRes(R.string.prepublishing_nudges_home_categories_not_set)
+-            }
++                add(
++                    HomeUiState(
++                        navigationAction = PrepublishingScreenNavigation.Tags,
++                        actionResult = getPostTagsUseCase.getTags(editPostRepository)
++                            ?.let { UiStringText(it) }
++                            ?: run { UiStringRes(R.string.prepublishing_nudges_home_tags_not_set) },
++                        actionClickable = true,
++                        onNavigationActionClicked = ::onActionClicked
++                    )
++                )
+ 
+-            val categoriesString = getCategoriesUseCase.getPostCategoriesString(
+-                editPostRepository,
+-                site
+-            )
++                val categoriesString = getCategoriesUseCase.getPostCategoriesString(
++                    editPostRepository,
++                    site
++                )
++                add(
++                    HomeUiState(
++                        navigationAction = ActionType.Action.EditCategories,
++                        actionResult = if (categoriesString.isNotEmpty()) {
++                            UiStringText(categoriesString)
++                        } else {
++                            UiStringRes(R.string.prepublishing_nudges_home_categories_not_set)
++                        },
++                        actionClickable = true,
++                        onNavigationActionClicked = ::onActionClicked
++                    )
++                )
++            }
+ 
+-            if (!editPostRepository.isPage) {
+-                add(HomeUiState(
+-                    navigationAction = PrepublishingScreenNavigation.Categories,
+-                    actionResult = if (categoriesString.isNotEmpty()) {
+-                        UiStringText(categoriesString)
++            val featuredImageUri = editPostRepository.getPost()?.let { post ->
++                featuredImageHelper.createCurrentFeaturedImageState(site, post).mediaUri
++            }?.takeIf { it.isNotBlank() }
++            add(
++                HomeUiState(
++                    navigationAction = ActionType.Action.EditImage,
++                    actionResult = if (featuredImageUri == null) {
++                        UiStringRes(R.string.prepublishing_nudges_home_image_not_set)
+                     } else {
+-                        run { UiStringRes(R.string.prepublishing_nudges_home_categories_not_set) }
++                        null
+                     },
+                     actionClickable = true,
+-                    onNavigationActionClicked = ::onActionClicked
+-                ))
+-            }
++                    onNavigationActionClicked = ::onActionClicked,
++                    thumbnailUrl = featuredImageUri
++                )
++            )
+ 
+             add(SocialUiState.Hidden)
+ 
+@@ -127,72 +163,6 @@ class PrepublishingHomeViewModel @Inject constructor(
+         _uiState.postValue(prepublishingHomeUiStateList)
+     }
+ 
+-    private fun MutableList<PrepublishingHomeItemUiState>.showNotSetPost(
+-        editPostRepository: EditPostRepository,
+-        site: SiteModel
+-    ) {
+-        add(
+-            HomeUiState(
+-                navigationAction = PrepublishingScreenNavigation.Tags,
+-                actionResult = getPostTagsUseCase.getTags(editPostRepository)
+-                    ?.let { UiStringText(it) }
+-                    ?: run { UiStringRes(R.string.prepublishing_nudges_home_tags_not_set) },
+-                actionClickable = true,
+-                onNavigationActionClicked = ::onActionClicked
+-            )
+-        )
+-
+-        val categoryString: String = getCategoriesUseCase.getPostCategoriesString(
+-            editPostRepository,
+-            site
+-        )
+-        if (categoryString.isNotEmpty()) {
+-            UiStringText(categoryString)
+-        }
+-    }
+-
+-    private fun MutableList<PrepublishingHomeItemUiState>.showPrivatePost(
+-        editPostRepository: EditPostRepository
+-    ) {
+-        add(
+-            HomeUiState(
+-                navigationAction = PrepublishingScreenNavigation.Publish,
+-                actionResult = editPostRepository.getEditablePost()
+-                    ?.let {
+-                        UiStringText(
+-                            postSettingsUtils.getPublishDateLabel(
+-                                it
+-                            )
+-                        )
+-                    },
+-                actionTypeColor = R.color.prepublishing_action_type_disabled_color,
+-                actionResultColor = R.color.prepublishing_action_result_disabled_color,
+-                actionClickable = false,
+-                onNavigationActionClicked = null
+-            )
+-        )
+-    }
+-
+-    private fun MutableList<PrepublishingHomeItemUiState>.showPublicPost(
+-        editPostRepository: EditPostRepository
+-    ) {
+-        add(
+-            HomeUiState(
+-                navigationAction = PrepublishingScreenNavigation.Publish,
+-                actionResult = editPostRepository.getEditablePost()
+-                    ?.let {
+-                        UiStringText(
+-                            postSettingsUtils.getPublishDateLabel(
+-                                it
+-                            )
+-                        )
+-                    },
+-                actionClickable = true,
+-                onNavigationActionClicked = ::onActionClicked
+-            )
+-        )
+-    }
+-
+     private suspend fun waitForStoryTitleJobAndSubmit(publishPost: PublishPost) {
+         updateStoryTitleJob?.join()
+         analyticsTrackerWrapper.trackPrepublishingNudges(AnalyticsTracker.Stat.EDITOR_POST_PUBLISH_NOW_TAPPED)
 diff --git a/WordPress/src/main/java/org/wordpress/android/ui/prefs/AppPrefs.java b/WordPress/src/main/java/org/wordpress/android/ui/prefs/AppPrefs.java
 index 967107a..58ab947 100644
 --- a/WordPress/src/main/java/org/wordpress/android/ui/prefs/AppPrefs.java
@@ -3794,6 +4182,90 @@ index 0000000..fdea184
 +        }
 +    }
 +}
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapper.kt b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapper.kt
+index c15ff85..47b5559 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapper.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapper.kt
+@@ -25,8 +25,7 @@ class PostDayViewsMapper
+ ) {
+     fun buildTitle(
+         selectedItem: Day,
+-        previousItem: Day?,
+-        isLast: Boolean
++        previousItem: Day?
+     ): ValueItem {
+         val value = selectedItem.count
+         val previousValue = previousItem?.count
+@@ -34,9 +33,13 @@ class PostDayViewsMapper
+         val change = buildChange(previousValue, value, positive, isFormattedNumber = true)
+         val unformattedChange = buildChange(previousValue, value, positive, isFormattedNumber = false)
+ 
++        // Right News: colour by the actual change — minus red, plus
++        // green, equal neutral — including for the latest period
++        // (stock kept the latest period neutral, so today's delta
++        // never showed red/green).
+         val state = when {
+-            isLast -> State.NEUTRAL
+-            positive -> State.POSITIVE
++            previousValue == null || value == previousValue -> State.NEUTRAL
++            value > previousValue -> State.POSITIVE
+             else -> State.NEGATIVE
+         }
+         return ValueItem(
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCase.kt
+index eb67940..b17540a 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCase.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsUseCase.kt
+@@ -93,8 +93,7 @@ class PostDayViewsUseCase
+             items.add(
+                 postDayViewsMapper.buildTitle(
+                     selectedItem,
+-                    previousItem,
+-                    isLast = selectedItem == domainModel.dayViews.last()
++                    previousItem
+                 )
+             )
+             items.addAll(
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapper.kt b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapper.kt
+index e01ccac..f665890 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapper.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapper.kt
+@@ -51,7 +51,6 @@ class OverviewMapper @Inject constructor(
+         selectedItem: PeriodData,
+         previousItem: PeriodData?,
+         selectedPosition: Int,
+-        isLast: Boolean,
+         startValue: Int = MILLION,
+         statsGranularity: StatsGranularity = DAYS
+     ): ValueItem {
+@@ -60,9 +59,13 @@ class OverviewMapper @Inject constructor(
+         val positive = value >= (previousValue ?: 0)
+         val change = statsUtils.buildChange(previousValue, value, positive, isFormattedNumber = true)
+         val unformattedChange = statsUtils.buildChange(previousValue, value, positive, isFormattedNumber = false)
++        // Right News: colour by the actual change — minus red, plus
++        // green, equal neutral — including for the latest period
++        // (stock kept the latest period neutral, so today's delta
++        // never showed red/green).
+         val state = when {
+-            isLast -> State.NEUTRAL
+-            positive -> State.POSITIVE
++            previousValue == null || value == previousValue -> State.NEUTRAL
++            value > previousValue -> State.POSITIVE
+             else -> State.NEGATIVE
+         }
+         return ValueItem(
+diff --git a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCase.kt b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCase.kt
+index 60773b8..d163358 100644
+--- a/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCase.kt
++++ b/WordPress/src/main/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewUseCase.kt
+@@ -169,7 +169,6 @@ class OverviewUseCase constructor(
+                     selectedItem,
+                     previousItem,
+                     uiState.selectedPosition,
+-                    isLast = selectedItem == domainModel.dates.last(),
+                     statsGranularity = statsGranularity
+                 )
+             )
 diff --git a/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt b/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt
 index d3ff992..e99e59d 100644
 --- a/WordPress/src/main/java/org/wordpress/android/util/LiveDataUtils.kt
@@ -4083,14 +4555,15 @@ index 0000000..6bc94a0
 +</LinearLayout>
 diff --git a/WordPress/src/main/res/layout/author_stats_screen_header.xml b/WordPress/src/main/res/layout/author_stats_screen_header.xml
 new file mode 100644
-index 0000000..cbb7bfa
+index 0000000..d6ae726
 --- /dev/null
 +++ b/WordPress/src/main/res/layout/author_stats_screen_header.xml
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,180 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- Right News: header of the Author Stats screen (first item of the post
 +     list) — the selected author's total for the selected period as a big
-+     number, the change vs the previous period next to it, the bar chart,
++     number, the change vs the previous period at the top-right (like
++     the Stats screen), the bar chart,
 +     and the selected author's four totals (Today / Current Month /
 +     Last Month / Previous Month), like the VIEWS / VISITORS / LIKES /
 +     COMMENTS row on the Stats screen. -->
@@ -4115,6 +4588,11 @@ index 0000000..cbb7bfa
 +            android:textAppearance="?attr/textAppearanceHeadline4"
 +            android:textStyle="bold"
 +            tools:text="77" />
++
++        <View
++            android:layout_width="0dp"
++            android:layout_height="1dp"
++            android:layout_weight="1" />
 +
 +        <com.google.android.material.textview.MaterialTextView
 +            android:id="@+id/author_stats_delta"
@@ -4404,122 +4882,6 @@ index 0000000..e533e4f
 +    </androidx.core.widget.NestedScrollView>
 +
 +</androidx.coordinatorlayout.widget.CoordinatorLayout>
-diff --git a/WordPress/src/main/res/layout/dialog_publish_checklist.xml b/WordPress/src/main/res/layout/dialog_publish_checklist.xml
-new file mode 100644
-index 0000000..58c8c3e
---- /dev/null
-+++ b/WordPress/src/main/res/layout/dialog_publish_checklist.xml
-@@ -0,0 +1,110 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<!-- Right News: pre-publish checklist popup — slug/tags/categories with
-+     check/cross marks, the uploaded featured photo itself, Post Settings
-+     (left) and Publish (right) buttons, and a cross button at the
-+     top-right corner to close without publishing. -->
-+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-+    xmlns:app="http://schemas.android.com/apk/res-auto"
-+    xmlns:tools="http://schemas.android.com/tools"
-+    android:layout_width="match_parent"
-+    android:layout_height="wrap_content"
-+    android:orientation="vertical"
-+    android:paddingStart="@dimen/margin_extra_large"
-+    android:paddingEnd="@dimen/margin_extra_large"
-+    android:paddingTop="@dimen/margin_large"
-+    android:paddingBottom="@dimen/margin_large">
-+
-+    <RelativeLayout
-+        android:layout_width="match_parent"
-+        android:layout_height="wrap_content">
-+
-+        <com.google.android.material.textview.MaterialTextView
-+            android:id="@+id/publish_checklist_title"
-+            android:layout_width="wrap_content"
-+            android:layout_height="wrap_content"
-+            android:layout_alignParentStart="true"
-+            android:layout_centerVertical="true"
-+            android:text="@string/publish_checklist_title"
-+            android:textAppearance="?attr/textAppearanceSubtitle1"
-+            android:textStyle="bold" />
-+
-+        <ImageButton
-+            android:id="@+id/publish_checklist_close"
-+            android:layout_width="wrap_content"
-+            android:layout_height="wrap_content"
-+            android:layout_alignParentEnd="true"
-+            android:layout_centerVertical="true"
-+            android:background="?attr/selectableItemBackgroundBorderless"
-+            android:contentDescription="@string/publish_checklist_close"
-+            android:src="@drawable/ic_close_white_24dp"
-+            app:tint="?attr/wpColorOnSurfaceMedium" />
-+
-+    </RelativeLayout>
-+
-+    <com.google.android.material.textview.MaterialTextView
-+        android:id="@+id/publish_checklist_slug"
-+        android:layout_width="match_parent"
-+        android:layout_height="wrap_content"
-+        android:layout_marginTop="@dimen/margin_medium"
-+        android:textAppearance="?attr/textAppearanceBody1"
-+        tools:text="✓ Slug: shimla-barfbari-paryatak-bheed" />
-+
-+    <com.google.android.material.textview.MaterialTextView
-+        android:id="@+id/publish_checklist_tags"
-+        android:layout_width="match_parent"
-+        android:layout_height="wrap_content"
-+        android:layout_marginTop="@dimen/margin_small"
-+        android:textAppearance="?attr/textAppearanceBody1"
-+        tools:text="✓ Tags: Shimla Snowfall, Tourism" />
-+
-+    <com.google.android.material.textview.MaterialTextView
-+        android:id="@+id/publish_checklist_categories"
-+        android:layout_width="match_parent"
-+        android:layout_height="wrap_content"
-+        android:layout_marginTop="@dimen/margin_small"
-+        android:textAppearance="?attr/textAppearanceBody1"
-+        tools:text="✓ Categories: Himachal, National" />
-+
-+    <com.google.android.material.textview.MaterialTextView
-+        android:id="@+id/publish_checklist_photo"
-+        android:layout_width="match_parent"
-+        android:layout_height="wrap_content"
-+        android:layout_marginTop="@dimen/margin_small"
-+        android:textAppearance="?attr/textAppearanceBody1"
-+        tools:text="✓ Photo" />
-+
-+    <ImageView
-+        android:id="@+id/publish_checklist_photo_image"
-+        android:layout_width="match_parent"
-+        android:layout_height="180dp"
-+        android:layout_marginTop="@dimen/margin_small"
-+        android:contentDescription="@string/publish_checklist_photo"
-+        android:scaleType="centerCrop"
-+        android:visibility="gone"
-+        tools:visibility="visible" />
-+
-+    <LinearLayout
-+        android:layout_width="match_parent"
-+        android:layout_height="wrap_content"
-+        android:layout_marginTop="@dimen/margin_large"
-+        android:orientation="horizontal">
-+
-+        <com.google.android.material.button.MaterialButton
-+            android:id="@+id/publish_checklist_post_settings"
-+            style="@style/Widget.MaterialComponents.Button.TextButton"
-+            android:layout_width="0dp"
-+            android:layout_height="wrap_content"
-+            android:layout_weight="1"
-+            android:text="@string/post_settings" />
-+
-+        <com.google.android.material.button.MaterialButton
-+            android:id="@+id/publish_checklist_publish"
-+            android:layout_width="0dp"
-+            android:layout_height="wrap_content"
-+            android:layout_marginStart="@dimen/margin_medium"
-+            android:layout_weight="1"
-+            android:text="@string/button_publish" />
-+
-+    </LinearLayout>
-+
-+</LinearLayout>
 diff --git a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml b/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
 index 62262e4..3017fbd 100644
 --- a/WordPress/src/main/res/layout/edit_post_settings_fragment.xml
@@ -5072,6 +5434,58 @@ index 0000000..94cbe49
 +    </androidx.constraintlayout.widget.ConstraintLayout>
 +
 +</com.google.android.material.card.MaterialCardView>
+diff --git a/WordPress/src/main/res/layout/prepublishing_action_list_item.xml b/WordPress/src/main/res/layout/prepublishing_action_list_item.xml
+index dc7d73a..7289548 100644
+--- a/WordPress/src/main/res/layout/prepublishing_action_list_item.xml
++++ b/WordPress/src/main/res/layout/prepublishing_action_list_item.xml
+@@ -15,10 +15,11 @@
+         android:textAlignment="viewStart"
+         android:textAppearance="?attr/textAppearanceSubtitle1"
+         app:layout_constraintBottom_toTopOf="@id/action_result"
+-        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintEnd_toStartOf="@id/action_thumbnail"
+         app:layout_constraintStart_toStartOf="parent"
+         app:layout_constraintTop_toTopOf="parent"
+         app:layout_constraintVertical_chainStyle="spread"
++        app:layout_goneMarginEnd="@dimen/margin_extra_large"
+         tools:text="Action Type" />
+ 
+     <com.google.android.material.textview.MaterialTextView
+@@ -26,17 +27,32 @@
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+         android:layout_marginBottom="@dimen/margin_extra_large"
+-        android:layout_marginEnd="@dimen/margin_extra_large"
+         android:layout_marginStart="@dimen/margin_extra_large"
+         android:textAlignment="viewStart"
+         android:textColor="@color/neutral_30"
+         android:textAppearance="?attr/textAppearanceBody2"
+         app:layout_constraintBottom_toTopOf="@id/bottom_divider"
+-        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintEnd_toStartOf="@id/action_thumbnail"
+         app:layout_constraintStart_toStartOf="parent"
+         app:layout_constraintTop_toBottomOf="@id/action_type"
++        app:layout_goneMarginEnd="@dimen/margin_extra_large"
+         tools:text="Action result" />
+ 
++    <!-- Right News: featured-image thumbnail, only visible on the
++         Image row of the prepublishing sheet. -->
++    <ImageView
++        android:id="@+id/action_thumbnail"
++        android:layout_width="56dp"
++        android:layout_height="56dp"
++        android:layout_marginEnd="@dimen/margin_extra_large"
++        android:contentDescription="@string/featured_image_desc"
++        android:scaleType="centerCrop"
++        android:visibility="gone"
++        app:layout_constraintBottom_toTopOf="@id/bottom_divider"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintTop_toTopOf="parent"
++        tools:visibility="visible" />
++
+     <View
+         android:id="@+id/bottom_divider"
+         android:layout_width="0dp"
 diff --git a/WordPress/src/main/res/layout/select_categories.xml b/WordPress/src/main/res/layout/select_categories.xml
 index 45f4a3b..f589a56 100644
 --- a/WordPress/src/main/res/layout/select_categories.xml
@@ -5196,10 +5610,10 @@ index 160d404..a98731c 100644
 +
  </menu>
 diff --git a/WordPress/src/main/res/values/strings.xml b/WordPress/src/main/res/values/strings.xml
-index 443a5b8..b46a7f6 100644
+index 443a5b8..d5d24b3 100644
 --- a/WordPress/src/main/res/values/strings.xml
 +++ b/WordPress/src/main/res/values/strings.xml
-@@ -2713,6 +2713,46 @@
+@@ -2713,6 +2713,34 @@
      <!--Me-->
      <string name="me_profile_photo">Profile Photo</string>
      <string name="me_btn_app_settings">App Settings</string>
@@ -5224,7 +5638,6 @@ index 443a5b8..b46a7f6 100644
 +    <string name="author_stats_last_month">Last Month</string>
 +    <string name="author_stats_previous_month">Previous Month</string>
 +    <string name="author_stats_posts">Posts</string>
-+    <string name="author_stats_period_hours">Hours</string>
 +    <string name="author_stats_period_days">Days</string>
 +    <string name="author_stats_period_weeks">Weeks</string>
 +    <string name="author_stats_period_months">Months</string>
@@ -5232,21 +5645,29 @@ index 443a5b8..b46a7f6 100644
 +    <string name="author_stats_more_content_description">Author stats more</string>
 +    <string name="category_tab_recent">Recent</string>
 +    <string name="category_tab_default">Default</string>
-+    <string name="publish_checklist_title">Publish checklist</string>
-+    <string name="publish_checklist_close">Close</string>
-+    <string name="publish_checklist_slug_set">✓ Slug: %1$s</string>
-+    <string name="publish_checklist_slug_missing">✗ Slug: nahi hai</string>
-+    <string name="publish_checklist_tags_set">✓ Tags: %1$s</string>
-+    <string name="publish_checklist_tags_missing">✗ Tags: nahi hai</string>
-+    <string name="publish_checklist_categories_set">✓ Categories: %1$s</string>
-+    <string name="publish_checklist_categories_missing">✗ Categories: nahi hai</string>
-+    <string name="publish_checklist_photo">Photo</string>
-+    <string name="publish_checklist_photo_set">✓ Photo</string>
-+    <string name="publish_checklist_photo_missing">✗ Photo: nahi mili</string>
      <string name="me_btn_experimental_features">Experimental Features</string>
      <string name="me_btn_help_and_support">Help &amp; Support</string>
      <string name="me_btn_share">Share WordPress with a friend</string>
-@@ -4424,6 +4464,8 @@ translators: %s: Select control option value e.g: "Auto, 25%". -->
+@@ -3723,7 +3751,9 @@
+ 
+     <!-- Prepublishing Nudges -->
+     <string name="prepublishing_nudges_publish_action">Publish Date</string>
++    <string name="prepublishing_nudges_slug_action">Slug</string>
+     <string name="prepublishing_nudges_tags_action">Tags</string>
++    <string name="prepublishing_nudges_image_action">Image</string>
+     <string name="prepublishing_nudges_categories_action">Categories</string>
+     <string name="prepublishing_nudges_social_action">Social sharing</string>
+     <string name="prepublishing_nudges_home_header_publishing_to">Publishing to</string>
+@@ -3738,6 +3768,8 @@
+     <string name="prepublishing_tags_description">Tags help tell readers what a post is about</string>
+     <string name="prepublishing_nudges_home_tags_not_set">Not set</string>
+     <string name="prepublishing_nudges_home_categories_not_set">Not set</string>
++    <string name="prepublishing_nudges_home_slug_not_set">Not set</string>
++    <string name="prepublishing_nudges_home_image_not_set">Not set</string>
+     <string name="prepublishing_nudges_toolbar_title_categories">Categories</string>
+     <string name="prepublishing_nudges_toolbar_title_add_categories">Add New Category</string>
+     <string name="prepublishing_nudges_add_category_button">Add Category</string>
+@@ -4424,6 +4456,8 @@ translators: %s: Select control option value e.g: "Auto, 25%". -->
      <string name="personalization_screen_tab_shortcuts_inactive_shortcuts">Inactive Shortcuts</string>
      <string name="personalization_screen_stats_card_title" translatable="false">@string/my_site_todays_stat_card_title</string>
      <string name="personalization_screen_stats_card_description">Views, Visitors and likes</string>
@@ -5295,10 +5716,10 @@ index a53d61c..76b9864 100644
              preferenceUtilsWrapper,
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt
 new file mode 100644
-index 0000000..5a67253
+index 0000000..b2681a3
 --- /dev/null
 +++ b/WordPress/src/test/java/org/wordpress/android/ui/mysite/cards/dashboard/authorstats/AuthorStatsApiTest.kt
-@@ -0,0 +1,534 @@
+@@ -0,0 +1,531 @@
 +package org.wordpress.android.ui.mysite.cards.dashboard.authorstats
 +
 +import org.junit.Assert.assertEquals
@@ -5523,7 +5944,7 @@ index 0000000..5a67253
 +
 +    // ------------------------------------------------------- round 6
 +    // Round 6: the Author Stats screen (Stats-like) — previous-month,
-+    // week/year/hour bounds, period shift, chart buckets, delta and
++    // week/year bounds, period shift, chart buckets, delta and
 +    // old-to-new numbering.
 +
 +    @Test
@@ -5571,22 +5992,9 @@ index 0000000..5a67253
 +    }
 +
 +    @Test
-+    fun `hourBoundsIso covers one hour in site timezone`() {
-+        val kolkata = TimeZone.getTimeZone("Asia/Kolkata")
-+        assertEquals(
-+            Pair("2026-12-11T10:00:00", "2026-12-11T10:59:59"),
-+            AuthorStatsApi.hourBoundsIso(kolkata, 1796963400000L)
-+        )
-+    }
-+
-+    @Test
 +    fun `periodBoundsIso dispatches to the right bounds`() {
 +        val kolkata = TimeZone.getTimeZone("Asia/Kolkata")
 +        val millis = 1796963400000L
-+        assertEquals(
-+            Pair("2026-12-11T10:00:00", "2026-12-11T10:59:59"),
-+            AuthorStatsApi.periodBoundsIso(kolkata, millis, AuthorStatsPeriod.HOURS)
-+        )
 +        assertEquals(
 +            Pair("2026-12-11T00:00:00", "2026-12-11T23:59:59"),
 +            AuthorStatsApi.periodBoundsIso(kolkata, millis, AuthorStatsPeriod.DAYS)
@@ -5661,15 +6069,6 @@ index 0000000..5a67253
 +            )
 +        )
 +        assertEquals(
-+            false,
-+            AuthorStatsApi.isCurrentPeriod(
-+                kolkata,
-+                now + 60L * 60L * 1000L,
-+                AuthorStatsPeriod.HOURS,
-+                now
-+            )
-+        )
-+        assertEquals(
 +            true,
 +            AuthorStatsApi.isCurrentPeriod(kolkata, now, AuthorStatsPeriod.MONTHS, now)
 +        )
@@ -5689,16 +6088,6 @@ index 0000000..5a67253
 +        assertEquals(
 +            Pair("2026-12-11T00:00:00", "2026-12-11T23:59:59"),
 +            days.last()
-+        )
-+        val hours = AuthorStatsApi.chartBucketBounds(kolkata, millis, AuthorStatsPeriod.HOURS)
-+        assertEquals(24, hours.size)
-+        assertEquals(
-+            Pair("2026-12-11T00:00:00", "2026-12-11T00:59:59"),
-+            hours.first()
-+        )
-+        assertEquals(
-+            Pair("2026-12-11T23:00:00", "2026-12-11T23:59:59"),
-+            hours.last()
 +        )
 +        val months = AuthorStatsApi.chartBucketBounds(kolkata, millis, AuthorStatsPeriod.MONTHS)
 +        assertEquals(12, months.size)
@@ -5809,16 +6198,45 @@ index 0000000..5a67253
 +            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.DAYS)
 +        )
 +        assertEquals(
-+            Pair("00:00", "23:00"),
-+            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.HOURS)
-+        )
-+        assertEquals(
 +            Pair("Jan 2026", "Dec 2026"),
 +            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.MONTHS)
 +        )
 +        assertEquals(
 +            Pair("2022", "2026"),
 +            AuthorStatsApi.chartAxisLabels(kolkata, millis, AuthorStatsPeriod.YEARS)
++        )
++    }
++
++    @Test
++    fun `deltaState colours minus red plus green equal neutral`() {
++        assertEquals(
++            AuthorStatsDeltaState.POSITIVE,
++            AuthorStatsApi.deltaState(115, 100)
++        )
++        assertEquals(
++            AuthorStatsDeltaState.NEGATIVE,
++            AuthorStatsApi.deltaState(61, 77)
++        )
++        assertEquals(
++            AuthorStatsDeltaState.NEUTRAL,
++            AuthorStatsApi.deltaState(100, 100)
++        )
++        assertEquals(
++            AuthorStatsDeltaState.NEUTRAL,
++            AuthorStatsApi.deltaState(0, 0)
++        )
++    }
++
++    @Test
++    fun `periods are days weeks months years without hours`() {
++        assertEquals(
++            listOf(
++                AuthorStatsPeriod.DAYS,
++                AuthorStatsPeriod.WEEKS,
++                AuthorStatsPeriod.MONTHS,
++                AuthorStatsPeriod.YEARS
++            ),
++            AuthorStatsPeriod.values().toList()
 +        )
 +    }
 +
@@ -6070,6 +6488,247 @@ index 0000000..fe18142
 +    }
 +
 +}
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/PrepublishingHomeViewModelTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/PrepublishingHomeViewModelTest.kt
+index cc7de72..9306e37 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/posts/PrepublishingHomeViewModelTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/posts/PrepublishingHomeViewModelTest.kt
+@@ -14,7 +14,6 @@ import org.wordpress.android.R
+ import org.wordpress.android.fluxc.model.PostModel
+ import org.wordpress.android.fluxc.model.SiteModel
+ import org.wordpress.android.fluxc.model.post.PostStatus
+-import org.wordpress.android.fluxc.model.post.PostStatus.PRIVATE
+ import org.wordpress.android.ui.posts.prepublishing.home.PrepublishingHomeItemUiState.ActionType
+ import org.wordpress.android.ui.posts.prepublishing.home.PrepublishingHomeItemUiState.ActionType.PrepublishingScreenNavigation
+ import org.wordpress.android.ui.posts.prepublishing.home.PrepublishingHomeItemUiState.ButtonUiState
+@@ -34,7 +33,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+     private lateinit var viewModel: PrepublishingHomeViewModel
+ 
+     @Mock
+-    lateinit var postSettingsUtils: PostSettingsUtils
++    lateinit var featuredImageHelper: FeaturedImageHelper
+ 
+     @Mock
+     lateinit var editPostRepository: EditPostRepository
+@@ -56,7 +55,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+     fun setUp() {
+         viewModel = PrepublishingHomeViewModel(
+             getPostTagsUseCase,
+-            postSettingsUtils,
++            featuredImageHelper,
+             getButtonUiStateUseCase,
+             mock(),
+             getCategoriesUseCase,
+@@ -71,8 +70,15 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+         ).doAnswer {
+             PublishButtonUiState(it.arguments[2] as (PublishPost) -> Unit)
+         }
+-        whenever(editPostRepository.getEditablePost()).thenReturn(PostModel())
+-        whenever(postSettingsUtils.getPublishDateLabel(any())).thenReturn((""))
++        whenever(editPostRepository.getPost()).thenReturn(PostModel())
++        whenever(editPostRepository.slug).thenReturn("")
++        whenever(featuredImageHelper.createCurrentFeaturedImageState(any(), any()))
++            .thenReturn(
++                FeaturedImageHelper.FeaturedImageData(
++                    FeaturedImageHelper.FeaturedImageState.IMAGE_EMPTY,
++                    null
++                )
++            )
+         whenever(site.name).thenReturn("")
+         whenever(getCategoriesUseCase.getPostCategoriesString(any(), any())).thenReturn("")
+ 
+@@ -83,10 +89,11 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+     @Test
+     fun `verify that post home actions are propagated to prepublishingHomeUiState once the viewModel is started`() {
+         // arrange
+-        val expectedActionsAmount = 3
++        // Right News: Slug / Tags / Categories / Image rows.
++        val expectedActionsAmount = 4
+ 
+         // act
+-        viewModel.start(mock(), site)
++        viewModel.start(editPostRepository, site)
+ 
+         // assert
+         assertThat(viewModel.uiState.value?.filterIsInstance(HomeUiState::class.java)?.size).isEqualTo(
+@@ -97,7 +104,8 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+     @Test
+     fun `verify that page home actions are propagated to prepublishingHomeUiState once the viewModel is started`() {
+         // arrange
+-        val expectedActionsAmount = 1
++        // Right News: Slug / Image rows for pages (no Tags/Categories).
++        val expectedActionsAmount = 2
+         whenever(editPostRepository.isPage).thenReturn(true)
+ 
+         // act
+@@ -142,7 +150,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+         viewModel.start(editPostRepository, site)
+ 
+         // assert
+-        assertThat(getHomeUiState(PrepublishingScreenNavigation.Categories)).isNotNull()
++        assertThat(getHomeUiState(ActionType.Action.EditCategories)).isNotNull()
+     }
+ 
+     @Test
+@@ -154,7 +162,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+         viewModel.start(editPostRepository, site)
+ 
+         // assert
+-        assertThat(getHomeUiState(PrepublishingScreenNavigation.Categories)).isNull()
++        assertThat(getHomeUiState(ActionType.Action.EditCategories)).isNull()
+     }
+ 
+     @Test
+@@ -163,7 +171,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+         val expectedActionsAmount = 1
+ 
+         // act
+-        viewModel.start(mock(), site)
++        viewModel.start(editPostRepository, site)
+ 
+         // assert
+         assertThat(viewModel.uiState.value?.filterIsInstance(HeaderUiState::class.java)?.size).isEqualTo(
+@@ -177,7 +185,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+         val expectedActionsAmount = 1
+ 
+         // act
+-        viewModel.start(mock(), site)
++        viewModel.start(editPostRepository, site)
+ 
+         // assert
+         assertThat(viewModel.uiState.value?.filterIsInstance(ButtonUiState::class.java)?.size).isEqualTo(
+@@ -186,14 +194,14 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+     }
+ 
+     @Test
+-    fun `verify that publish action type is propagated to prepublishingActionType`() {
++    fun `verify that slug action type is propagated to prepublishingActionType`() {
+         // arrange
+-        val expectedActionType = PrepublishingScreenNavigation.Publish
++        val expectedActionType = ActionType.Action.EditSlug
+ 
+         // act
+-        viewModel.start(mock(), site)
+-        val publishAction = getHomeUiState(expectedActionType)
+-        publishAction?.onNavigationActionClicked?.invoke(expectedActionType)
++        viewModel.start(editPostRepository, site)
++        val slugAction = getHomeUiState(expectedActionType)
++        slugAction?.onNavigationActionClicked?.invoke(expectedActionType)
+ 
+         // assert
+         assertThat(requireNotNull(viewModel.onActionClicked.value).peekContent()).isEqualTo(expectedActionType)
+@@ -205,7 +213,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+         val expectedActionType = PrepublishingScreenNavigation.Tags
+ 
+         // act
+-        viewModel.start(mock(), site)
++        viewModel.start(editPostRepository, site)
+         val tagsAction = getHomeUiState(expectedActionType)
+         tagsAction?.onNavigationActionClicked?.invoke(expectedActionType)
+ 
+@@ -214,17 +222,76 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+     }
+ 
+     @Test
+-    fun `verify that publish action result is propagated from postSettingsUtils`() {
++    fun `verify that slug action result shows the current slug`() {
+         // arrange
+-        val expectedLabel = "test data"
+-        whenever(postSettingsUtils.getPublishDateLabel(any())).thenReturn(expectedLabel)
++        whenever(editPostRepository.slug).thenReturn("shimla-barfbari")
+ 
+         // act
+         viewModel.start(editPostRepository, site)
+-        val publishAction = getHomeUiState(PrepublishingScreenNavigation.Publish)
++        val slugAction = getHomeUiState(ActionType.Action.EditSlug)
+ 
+         // assert
+-        assertThat((publishAction?.actionResult as? UiStringText)?.text).isEqualTo(expectedLabel)
++        assertThat((slugAction?.actionResult as? UiStringText)?.text).isEqualTo("shimla-barfbari")
++    }
++
++    @Test
++    fun `verify that slug not set is used when the slug is empty`() {
++        // act
++        viewModel.start(editPostRepository, site)
++        val slugAction = getHomeUiState(ActionType.Action.EditSlug)
++
++        // assert
++        assertThat((slugAction?.actionResult as? UiStringRes)?.stringRes)
++            .isEqualTo(R.string.prepublishing_nudges_home_slug_not_set)
++    }
++
++    @Test
++    fun `verify that image action shows the featured image thumbnail`() {
++        // arrange
++        whenever(featuredImageHelper.createCurrentFeaturedImageState(any(), any()))
++            .thenReturn(
++                FeaturedImageHelper.FeaturedImageData(
++                    FeaturedImageHelper.FeaturedImageState.REMOTE_IMAGE_LOADING,
++                    "https://example.com/photo.jpg"
++                )
++            )
++
++        // act
++        viewModel.start(editPostRepository, site)
++        val imageAction = getHomeUiState(ActionType.Action.EditImage)
++
++        // assert
++        assertThat(imageAction?.thumbnailUrl).isEqualTo("https://example.com/photo.jpg")
++        assertThat(imageAction?.actionResult).isNull()
++    }
++
++    @Test
++    fun `verify that image not set is used when there is no featured image`() {
++        // act
++        viewModel.start(editPostRepository, site)
++        val imageAction = getHomeUiState(ActionType.Action.EditImage)
++
++        // assert
++        assertThat(imageAction?.thumbnailUrl).isNull()
++        assertThat((imageAction?.actionResult as? UiStringRes)?.stringRes)
++            .isEqualTo(R.string.prepublishing_nudges_home_image_not_set)
++    }
++
++    @Test
++    fun `verify that home rows are in slug tags categories image order`() {
++        // act
++        viewModel.start(editPostRepository, site)
++
++        // assert
++        val actions = viewModel.uiState.value
++            ?.filterIsInstance(HomeUiState::class.java)
++            ?.map { it.navigationAction }
++        assertThat(actions).containsExactly(
++            ActionType.Action.EditSlug,
++            PrepublishingScreenNavigation.Tags,
++            ActionType.Action.EditCategories,
++            ActionType.Action.EditImage
++        )
+     }
+ 
+     @Test
+@@ -315,20 +382,7 @@ class PrepublishingHomeViewModelTest : BaseUnitTest() {
+     }
+ 
+     @Test
+-    fun `verify that PUBLISH action is unclickable if PostStatus is PRIVATE`() {
+-        whenever(editPostRepository.status).thenReturn(PRIVATE)
+-
+-        viewModel.start(editPostRepository, site)
+-
+-        val uiState = getHomeUiState(PrepublishingScreenNavigation.Publish)
+-
+-        assertThat(uiState?.actionClickable).isFalse()
+-    }
+-
+-    @Test
+-    fun `verify that TAGS action is clickable if PostStatus is PRIVATE`() {
+-        whenever(editPostRepository.status).thenReturn(PRIVATE)
+-
++    fun `verify that TAGS action is clickable`() {
+         viewModel.start(editPostRepository, site)
+ 
+         val uiState = getHomeUiState(PrepublishingScreenNavigation.Tags)
 diff --git a/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
 index 391f9c0..6f8a97e 100644
 --- a/WordPress/src/test/java/org/wordpress/android/ui/posts/editor/StorePostViewModelTest.kt
@@ -6134,6 +6793,217 @@ index 391f9c0..6f8a97e 100644
      @Test
      fun `does not update post object when post is missing`() {
          whenever(postRepository.hasPost()).thenReturn(false)
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapperTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapperTest.kt
+index a87582f..7995e87 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapperTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/detail/PostDayViewsMapperTest.kt
+@@ -60,12 +60,13 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+ 
+     @Test
+     fun `builds title from item and position with empty previous item`() {
+-        val title = mapper.buildTitle(selectedItem, null, false)
++        val title = mapper.buildTitle(selectedItem, null)
+ 
+         assertThat(title.value).isEqualTo(count.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_views)
+         assertThat(title.change).isNull()
+-        assertThat(title.state).isEqualTo(State.POSITIVE)
++        // Right News: no previous period, no delta, neutral colour.
++        assertThat(title.state).isEqualTo(State.NEUTRAL)
+         assertThat(title.contentDescription).isEqualTo(contentDescription)
+     }
+ 
+@@ -78,12 +79,13 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+         whenever(resourceProvider.getString(eq(R.string.stats_traffic_increase), eq("15"), eq("300")))
+             .thenReturn(positiveLabel)
+ 
+-        val title = mapper.buildTitle(selectedItem, previousItem, false)
++        val title = mapper.buildTitle(selectedItem, previousItem)
+ 
+         assertThat(title.value).isEqualTo(count.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_views)
+         assertThat(title.change).isEqualTo(positiveLabel)
+-        assertThat(title.state).isEqualTo(State.POSITIVE)
++        // Right News: equal periods keep the neutral colour.
++        assertThat(title.state).isEqualTo(State.NEUTRAL)
+         assertThat(title.contentDescription).isEqualTo(contentDescription)
+     }
+ 
+@@ -95,12 +97,13 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+         whenever(resourceProvider.getString(eq(R.string.stats_traffic_increase), eq("20"), eq("∞")))
+             .thenReturn(positiveLabel)
+ 
+-        val title = mapper.buildTitle(selectedItem, previousItem, false)
++        val title = mapper.buildTitle(selectedItem, previousItem)
+ 
+         assertThat(title.value).isEqualTo(count.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_views)
+         assertThat(title.change).isEqualTo(positiveLabel)
+-        assertThat(title.state).isEqualTo(State.POSITIVE)
++        // Right News: equal periods keep the neutral colour.
++        assertThat(title.state).isEqualTo(State.NEUTRAL)
+         assertThat(title.contentDescription).isEqualTo(contentDescription)
+     }
+ 
+@@ -113,7 +116,7 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+         whenever(resourceProvider.getString(eq(R.string.stats_traffic_change), eq("-10"), eq("-33")))
+             .thenReturn(negativeLabel)
+ 
+-        val title = mapper.buildTitle(selectedItem, previousItem, false)
++        val title = mapper.buildTitle(selectedItem, previousItem)
+ 
+         assertThat(title.value).isEqualTo(count.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_views)
+@@ -139,7 +142,7 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+             )
+         ).thenReturn(contentDescription)
+ 
+-        val title = mapper.buildTitle(newItem, selectedItem, false)
++        val title = mapper.buildTitle(newItem, selectedItem)
+ 
+         assertThat(title.value).isEqualTo(newCount.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_views)
+@@ -156,12 +159,13 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+         whenever(resourceProvider.getString(eq(R.string.stats_traffic_increase), eq("0"), eq("0")))
+             .thenReturn(positiveLabel)
+ 
+-        val title = mapper.buildTitle(selectedItem, previousItem, false)
++        val title = mapper.buildTitle(selectedItem, previousItem)
+ 
+         assertThat(title.value).isEqualTo(count.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_views)
+         assertThat(title.change).isEqualTo(positiveLabel)
+-        assertThat(title.state).isEqualTo(State.POSITIVE)
++        // Right News: equal periods keep the neutral colour.
++        assertThat(title.state).isEqualTo(State.NEUTRAL)
+     }
+ 
+     @Test
+@@ -173,12 +177,14 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+         whenever(resourceProvider.getString(eq(R.string.stats_traffic_change), eq("-10"), eq("-33")))
+             .thenReturn(negativeLabel)
+ 
+-        val title = mapper.buildTitle(selectedItem, previousItem, true)
++        val title = mapper.buildTitle(selectedItem, previousItem)
+ 
+         assertThat(title.value).isEqualTo(count.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_views)
+         assertThat(title.change).isEqualTo(negativeLabel)
+-        assertThat(title.state).isEqualTo(State.NEUTRAL)
++        // Right News: the latest period's delta is coloured by its
++        // sign too — negative is NEGATIVE (red), not neutral.
++        assertThat(title.state).isEqualTo(State.NEGATIVE)
+     }
+ 
+     @Test
+@@ -186,7 +192,7 @@ class PostDayViewsMapperTest : BaseUnitTest() {
+         whenever(percentFormatter.format(value = 3.0F, rounding = HALF_UP)).thenReturn("3%")
+         val previousCount = 5
+         val previousItem = selectedItem.copy(count = previousCount)
+-        mapper.buildTitle(selectedItem, previousItem, false)
++        mapper.buildTitle(selectedItem, previousItem)
+ 
+         // buildChange is called twice: for change and unformattedChange
+         verify(percentFormatter, times(2)).format(value = 3.0F, rounding = HALF_UP)
+diff --git a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapperTest.kt b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapperTest.kt
+index 8f3d3b9..fa6ebed 100644
+--- a/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapperTest.kt
++++ b/WordPress/src/test/java/org/wordpress/android/ui/stats/refresh/lists/sections/granular/usecases/OverviewMapperTest.kt
+@@ -68,14 +68,14 @@ class OverviewMapperTest : BaseUnitTest() {
+         val title = mapper.buildTitle(
+             selectedItem,
+             null,
+-            uiState.selectedPosition,
+-            false
++            uiState.selectedPosition
+         )
+ 
+         assertThat(title.value).isEqualTo(likes.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_likes)
+         assertThat(title.change).isNull()
+-        assertThat(title.state).isEqualTo(POSITIVE)
++        // Right News: no previous period, no delta, neutral colour.
++        assertThat(title.state).isEqualTo(NEUTRAL)
+     }
+ 
+     @Test
+@@ -100,8 +100,7 @@ class OverviewMapperTest : BaseUnitTest() {
+         val title = mapper.buildTitle(
+             selectedItem,
+             previousItem,
+-            uiState.selectedPosition,
+-            false
++            uiState.selectedPosition
+         )
+ 
+         assertThat(title.value).isEqualTo(likes.toString())
+@@ -132,8 +131,7 @@ class OverviewMapperTest : BaseUnitTest() {
+         val title = mapper.buildTitle(
+             selectedItem,
+             previousItem,
+-            uiState.selectedPosition,
+-            false
++            uiState.selectedPosition
+         )
+ 
+         assertThat(title.value).isEqualTo(likes.toString())
+@@ -164,8 +162,7 @@ class OverviewMapperTest : BaseUnitTest() {
+         val title = mapper.buildTitle(
+             selectedItem,
+             previousItem,
+-            uiState.selectedPosition,
+-            false
++            uiState.selectedPosition
+         )
+ 
+         assertThat(title.value).isEqualTo(likes.toString())
+@@ -196,8 +193,7 @@ class OverviewMapperTest : BaseUnitTest() {
+         val title = mapper.buildTitle(
+             newItem,
+             selectedItem,
+-            uiState.selectedPosition,
+-            false
++            uiState.selectedPosition
+         )
+ 
+         assertThat(title.value).isEqualTo(newLikes.toString())
+@@ -228,14 +224,14 @@ class OverviewMapperTest : BaseUnitTest() {
+         val title = mapper.buildTitle(
+             selectedItem,
+             previousItem,
+-            uiState.selectedPosition,
+-            false
++            uiState.selectedPosition
+         )
+ 
+         assertThat(title.value).isEqualTo(likes.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_likes)
+         assertThat(title.change).isEqualTo(positiveLabel)
+-        assertThat(title.state).isEqualTo(POSITIVE)
++        // Right News: equal periods keep the neutral colour.
++        assertThat(title.state).isEqualTo(NEUTRAL)
+         assertThat(title.contentDescription).isEqualTo(positiveLabel)
+     }
+ 
+@@ -261,14 +257,15 @@ class OverviewMapperTest : BaseUnitTest() {
+         val title = mapper.buildTitle(
+             selectedItem,
+             previousItem,
+-            uiState.selectedPosition,
+-            true
++            uiState.selectedPosition
+         )
+ 
+         assertThat(title.value).isEqualTo(likes.toString())
+         assertThat(title.unit).isEqualTo(R.string.stats_likes)
+         assertThat(title.change).isEqualTo(negativeLabel)
+-        assertThat(title.state).isEqualTo(NEUTRAL)
++        // Right News: the latest period's delta is coloured by its
++        // sign too — negative is NEGATIVE (red), not neutral.
++        assertThat(title.state).isEqualTo(NEGATIVE)
+     }
+ 
+     @Test
 diff --git a/WordPress/src/test/java/org/wordpress/android/util/LiveDataUtilsTest.kt b/WordPress/src/test/java/org/wordpress/android/util/LiveDataUtilsTest.kt
 index 3b68cd3..7643546 100644
 --- a/WordPress/src/test/java/org/wordpress/android/util/LiveDataUtilsTest.kt
@@ -6190,3 +7060,27 @@ index 3b68cd3..7643546 100644
      @Test
      fun `combineMap combines sources in a map`() {
          val sourceA = MutableLiveData<Int>()
+diff --git a/libs/editor/src/main/java/org/wordpress/android/editor/gutenberg/GutenbergEditorFragment.java b/libs/editor/src/main/java/org/wordpress/android/editor/gutenberg/GutenbergEditorFragment.java
+index e61e9e8..6f59928 100644
+--- a/libs/editor/src/main/java/org/wordpress/android/editor/gutenberg/GutenbergEditorFragment.java
++++ b/libs/editor/src/main/java/org/wordpress/android/editor/gutenberg/GutenbergEditorFragment.java
+@@ -41,7 +41,6 @@ import com.facebook.react.bridge.WritableNativeMap;
+ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+ import com.google.gson.Gson;
+ 
+-import org.wordpress.android.editor.BuildConfig;
+ import org.wordpress.android.editor.EditorEditMediaListener;
+ import org.wordpress.android.editor.EditorFragmentAbstract;
+ import org.wordpress.android.editor.EditorFragmentActivity;
+@@ -1022,7 +1021,10 @@ public class GutenbergEditorFragment extends EditorFragmentAbstract implements
+     @Override
+     public void onPrepareOptionsMenu(@NonNull Menu menu) {
+         MenuItem debugMenuItem = menu.findItem(R.id.debugmenu);
+-        debugMenuItem.setVisible(BuildConfig.DEBUG);
++        // Right News: the Debug Menu does nothing in this app, so
++        // never show it (stock showed it in debug builds, and this
++        // app is a debug build).
++        debugMenuItem.setVisible(false);
+ 
+         super.onPrepareOptionsMenu(menu);
+     }
